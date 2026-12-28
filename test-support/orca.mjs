@@ -43,19 +43,50 @@ export function fakeOrca() {
   return orca
 }
 
+export const INSTALLED = {
+  state: 'ready',
+  version: '2026.12.2',
+  path: '/nonexistent/cloudflared',
+}
+
+/** The plugin on a fake Orca, kept away from the real cache folder. */
+export function loadPlugin(orca, { createTunnel, ...options } = {}) {
+  return createPlugin(orca, {
+    binary: {
+      state: INSTALLED,
+      check: async () => INSTALLED,
+      install: async () => {},
+      onChange: () => {},
+    },
+    tunnels: createTunnel && { local: { needsBinary: false, create: createTunnel } },
+    ...options,
+  })
+}
+
 /** The whole plugin on a fake Orca, with a share already live. Stops when the test ends. */
 export async function liveShare(t, { screen, createTunnel } = {}) {
   const orca = fakeOrca()
   if (screen) orca.screen = screen
   const timers = manualTimers()
-  const plugin = createPlugin(orca, { timers, createTunnel })
+  const plugin = loadPlugin(orca, { timers, createTunnel })
   t.after(async () => {
     const stopped = plugin.stop('stopped')
     await timers.advance(1_000)
     await stopped
   })
-  const view = await orca.request('share.start', { terminalId: 'term-1', title: 'Fix the bug' })
+  const view = await startShare(orca, {
+    terminalId: 'term-1',
+    title: 'Fix the bug',
+    tunnel: 'local',
+  })
+  orca.reads = 0
   return { orca, timers, link: view.link, view }
+}
+
+/** Starts a share and returns the view of its outcome, `live` or `idle`. */
+export async function startShare(orca, input) {
+  await orca.request('share.start', input)
+  return hostView(orca, ({ phase }) => phase === 'live' || phase === 'idle')
 }
 
 /** Polls until the host's view satisfies `condition`, and returns that view. */

@@ -12,6 +12,7 @@ export function manualTimers() {
   const remove = (id) => pending.delete(id)
 
   return {
+    now: () => now,
     setTimeout: (callback, delay) => add(callback, delay, null),
     setInterval: (callback, delay) => add(callback, delay, delay),
     clearTimeout: remove,

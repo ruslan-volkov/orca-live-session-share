@@ -1,22 +1,71 @@
 // @ts-check
 import { readFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { createCloudflaredBinary } from './cloudflared-binary.mjs'
+import { createCloudflaredTunnel } from './cloudflared-tunnel.mjs'
 import { createShareServer, guestIo } from './server.mjs'
 import { Share } from './share.mjs'
 import { createPollingSource } from './terminal-source.mjs'
-import { createLocalTunnel } from './tunnel.mjs'
+import { createLocalTunnel, TunnelError } from './tunnel.mjs'
 
+/** @typedef {import('./cloudflared-binary.mjs').BinaryState} BinaryState */
+/** @typedef {import('./cloudflared-binary.mjs').CloudflaredBinary} CloudflaredBinary */
 /** @typedef {import('./share.mjs').HostView} HostView */
 /** @typedef {import('./share.mjs').Terminal} Terminal */
+/** @typedef {import('./tunnel.mjs').Tunnel} Tunnel */
+
+/**
+ * What a panel gets. `tunnel` says whether a public link is possible yet.
+ * @typedef {HostView & { tunnel: BinaryState }} PluginView
+ */
+
+/**
+ * The adapters of one share.
+ * @typedef {object} Run
+ * @property {ReturnType<typeof createShareServer>} server
+ * @property {Tunnel} tunnel
+ * @property {import('./terminal-source.mjs').TerminalSource} source
+ */
+
+/**
+ * @typedef {object} TunnelKind
+ * @property {boolean} needsBinary
+ * @property {(options: {
+ *   binary: CloudflaredBinary,
+ *   edge: import('./edge.mjs').Edge | undefined,
+ *   log: (message: string) => void,
+ *   timers: import('./ws.mjs').Timers,
+ * }) => Tunnel} create
+ */
 
 const MAX_LINES = 200
 const MAX_TITLE_LENGTH = 100
+const NOTIFICATION_INTERVAL_MS = 30_000
 const GUEST_PAGE = readFileSync(new URL('../guest/index.html', import.meta.url), 'utf8')
 
-/** @param {string} message */
-function invalidParams(message) {
-  return Object.assign(new Error(message), { code: 'invalid_params' })
+const DEFAULT_TUNNEL = 'cloudflared'
+/** @type {Record<string, TunnelKind>} `local` is for development. */
+const TUNNELS = {
+  cloudflared: { needsBinary: true, create: createCloudflaredTunnel },
+  local: { needsBinary: false, create: createLocalTunnel },
 }
+
+/** @type {Record<Exclude<BinaryState['state'], 'ready'>, string>} */
+const NOT_READY = {
+  missing: 'Sharing needs cloudflared, which is not installed yet. Install it first.',
+  installing: 'cloudflared is still being installed. Try again when it is done.',
+  unsupported:
+    'Live Session Share cannot open a public link on this computer. It needs macOS or Linux on an x64 or arm64 processor.',
+}
+
+/**
+ * @param {string} code
+ * @param {string} message
+ */
+const codedError = (code, message) => Object.assign(new Error(message), { code })
+
+/** @param {string} message */
+const invalidParams = (message) => codedError('invalid_params', message)
 
 /**
  * @param {any} input
@@ -29,6 +78,18 @@ function parseTerminal(input) {
   }
   if (typeof title !== 'string') throw invalidParams('title must be a string.')
   return { id: terminalId, title: title.trim().slice(0, MAX_TITLE_LENGTH) || 'Terminal' }
+}
+
+/**
+ * @param {any} input
+ * @param {Record<string, TunnelKind>} tunnels
+ */
+function parseTunnelKind(input, tunnels) {
+  const { tunnel = DEFAULT_TUNNEL } = input
+  if (!Object.hasOwn(tunnels, tunnel)) {
+    throw invalidParams(`tunnel must be one of ${Object.keys(tunnels).join(', ')}.`)
+  }
+  return tunnels[tunnel]
 }
 
 /** @param {any} input */
@@ -58,7 +119,11 @@ function statusOf({ phase, terminal, lastError, guests }) {
           : 'No terminal is shared.',
       }
     case 'starting':
-      return { text: 'Starting share', tone: 'accent', tooltip: `${sharing}.` }
+      return {
+        text: 'Starting share',
+        tone: 'accent',
+        tooltip: `Opening the public link to "${terminal?.title}". This takes a few seconds, sometimes a few minutes.`,
+      }
     case 'stopping':
       return { text: 'Stopping share', tone: 'accent', tooltip: `${sharing}.` }
     case 'live':
@@ -112,84 +177,171 @@ function createStatusBar(orca) {
 }
 
 /**
- * Shows one notification for each guest who starts waiting.
+ * Tells the host about guests who start waiting: at once, then at most every 30 s, because anyone
+ * with the link can ask to join again and again.
  * @param {any} orca
+ * @param {import('./ws.mjs').Timers} timers
  */
-function createJoinNotifier(orca) {
-  /** @type {Set<string>} */
-  let known = new Set()
+function createJoinNotifier(orca, timers) {
+  /** @type {Set<string>} The waiting guests the host was told about. */
+  let announced = new Set()
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let pause = null
+  /** @type {HostView} */
+  let latest
+
+  /**
+   * @param {import('./share.mjs').GuestView[]} waiting
+   * @param {string | undefined} terminalTitle
+   */
+  function show(waiting, terminalTitle) {
+    const notification =
+      waiting.length === 1
+        ? { title: 'A guest asks to join', body: `${waiting[0].name} wants to watch "${terminalTitle}".` }
+        : {
+            title: 'Guests ask to join',
+            body: `${waiting.length} guests are waiting to watch "${terminalTitle}".`,
+          }
+    orca.host
+      .call('notifications.show', notification)
+      .catch((/** @type {any} */ error) => orca.log(`notification: ${error.message}`))
+  }
 
   /** @param {HostView} view */
-  return function notify({ guests, terminal }) {
-    const waiting = guests.filter((guest) => guest.status === 'pending')
-    for (const { id, name } of waiting) {
-      if (known.has(id)) continue
-      const body = `${name} wants to watch "${terminal?.title}".`
-      orca.host
-        .call('notifications.show', { title: 'A guest asks to join', body })
-        .catch((/** @type {any} */ error) => orca.log(`notification: ${error.message}`))
+  return function notify(view) {
+    latest = view
+    const waiting = view.guests.filter((guest) => guest.status === 'pending')
+    const ids = waiting.map(({ id }) => id)
+    announced = new Set(ids.filter((id) => announced.has(id)))
+    if (view.phase === 'idle' && pause) {
+      timers.clearTimeout(pause)
+      pause = null
     }
-    known = new Set(waiting.map((guest) => guest.id))
+    if (pause || announced.size === ids.length) return
+    show(waiting, view.terminal?.title)
+    announced = new Set(ids)
+    pause = timers.setTimeout(() => {
+      pause = null
+      notify(latest)
+    }, NOTIFICATION_INTERVAL_MS)
   }
 }
 
 /**
  * @param {any} orca Orca's worker API.
  * @param {object} [options]
- * @param {() => import('./tunnel.mjs').Tunnel} [options.createTunnel]
+ * @param {CloudflaredBinary} [options.binary]
+ * @param {import('./edge.mjs').Edge} [options.edge]
+ * @param {Record<string, TunnelKind>} [options.tunnels]
  * @param {import('./ws.mjs').Timers} [options.timers]
  */
-export function createPlugin(orca, { createTunnel = createLocalTunnel, timers = globalThis } = {}) {
+export function createPlugin(
+  orca,
+  {
+    timers = globalThis,
+    binary = createCloudflaredBinary({ log: (message) => orca.log(message), timers }),
+    edge,
+    tunnels = TUNNELS,
+  } = {},
+) {
+  const log = (/** @type {string} */ message) => orca.log(message)
   const showStatus = createStatusBar(orca)
-  const notifyJoins = createJoinNotifier(orca)
+  const notifyJoins = createJoinNotifier(orca, timers)
   const share = new Share({ ...guestIo, changed })
 
-  /**
-   * The adapters of the current share, or null when none is starting or live.
-   * @type {{
-   *   server: ReturnType<typeof createShareServer>,
-   *   tunnel: import('./tunnel.mjs').Tunnel,
-   *   source: import('./terminal-source.mjs').TerminalSource,
-   * } | null}
-   */
+  /** @type {Run | null} The current share, or null when none is starting or live. */
   let run = null
   let teardown = Promise.resolve()
+  /** Aborted by each stop, so that a start that is still checking opens nothing. */
+  let checks = new AbortController()
+
+  /**
+   * @param {HostView} view
+   * @returns {PluginView}
+   */
+  const withTunnel = (view) => ({ ...view, tunnel: binary.state })
+
+  /** @param {HostView} view */
+  const post = (view) => orca.panels.post('share.changed', withTunnel(view))
+
+  binary.onChange(() => post(share.view))
+  const firstCheck = binary.check()
+
+  /** What every panel request returns. */
+  async function currentView() {
+    await firstCheck
+    return withTunnel(share.view)
+  }
 
   /** @param {HostView} view */
   function changed(view) {
     run?.source.setActive(view.guests.some((g) => g.status === 'approved' && g.connections > 0))
-    orca.panels.post('share.changed', view)
+    post(view)
     showStatus(view)
     notifyJoins(view)
   }
 
-  /** @param {Terminal} terminal */
-  async function start(terminal) {
+  /** @param {string} terminalId */
+  const readTerminal = (terminalId) =>
+    orca.host.call('terminal.read', { terminalId, maxLines: MAX_LINES })
+
+  /**
+   * Rejects when a share of this terminal could not work.
+   * @param {Terminal} terminal
+   * @param {TunnelKind} kind
+   */
+  async function checkStart(terminal, kind) {
+    const { state } = await binary.check()
+    if (kind.needsBinary && state !== 'ready') throw codedError('tunnel_missing', NOT_READY[state])
+    await readTerminal(terminal.id).catch((/** @type {any} */ error) => {
+      throw codedError('terminal_unreadable', `Orca cannot read this terminal: ${error.message}`)
+    })
+  }
+
+  /**
+   * Resolves once the share is starting. A stop during the checks cancels the start.
+   * @param {Terminal} terminal
+   * @param {TunnelKind} kind
+   */
+  async function start(terminal, kind) {
+    const { signal } = checks
+    await checkStart(terminal, kind)
+    if (signal.aborted) return teardown
+
     const server = createShareServer({ share, page: GUEST_PAGE, timers })
-    const tunnel = createTunnel()
+    const tunnel = kind.create({ binary, edge, log, timers })
     const source = createPollingSource({
       terminalId: terminal.id,
-      read: (terminalId) => orca.host.call('terminal.read', { terminalId, maxLines: MAX_LINES }),
+      read: readTerminal,
       onFrame: (frame) => share.frame(frame),
       onClosed: ({ message }) => stop('terminal-closed', { code: 'terminal-closed', message }),
       timers,
     })
     share.start(terminal, source.latest)
-    const mine = { server, tunnel, source }
-    run = mine
-    tunnel.onExit(() => {
-      if (run === mine) stop('error', { code: 'tunnel-exited', message: 'The tunnel went down.' })
-    })
+    run = { server, tunnel, source }
+    publish(run)
+  }
+
+  /**
+   * Brings a starting share to live. Never rejects: a failure ends the share with `lastError`.
+   * @param {Run} mine
+   */
+  async function publish(mine) {
+    const { server, tunnel } = mine
+    /** @param {any} error */
+    const fail = (error) => {
+      const code = error instanceof TunnelError ? error.code : 'start-failed'
+      if (run === mine) stop('error', { code, message: error.message })
+    }
+    tunnel.onExit(() => fail(new TunnelError('tunnel-exited')))
 
     try {
-      const port = await server.listen()
-      if (run !== mine) return teardown
-      const { publicUrl } = await tunnel.start(port)
-      if (run !== mine) return teardown
-      share.ready(`${publicUrl}/?k=${server.token}`)
-    } catch (/** @type {any} */ error) {
-      if (run === mine) stop('error', { code: 'start-failed', message: error.message })
-      return teardown
+      const origin = await server.listen()
+      if (run !== mine) return
+      const { publicUrl } = await tunnel.start(origin)
+      if (run === mine) share.ready(`${publicUrl}/?k=${server.token}`)
+    } catch (error) {
+      fail(error)
     }
   }
 
@@ -199,6 +351,8 @@ export function createPlugin(orca, { createTunnel = createLocalTunnel, timers = 
    * @param {import('./share.mjs').ShareError} [error]
    */
   function stop(reason, error) {
+    checks.abort()
+    checks = new AbortController()
     if (!run) return teardown
     const { server, tunnel, source } = run
     run = null
@@ -212,19 +366,28 @@ export function createPlugin(orca, { createTunnel = createLocalTunnel, timers = 
     return teardown
   }
 
-  orca.panels.handle('share.view', async () => share.view)
+  orca.panels.handle('share.view', currentView)
+  /**
+   * Answers with the share in phase `starting`. The outcome follows in `share.changed` and in
+   * `share.view`: `live` with the link, or `idle` with `lastError`. Rejects with `invalid_params`,
+   * `conflict`, `tunnel_missing` or `terminal_unreadable` when nothing was started.
+   */
   orca.panels.handle('share.start', async (/** @type {unknown} */ input) => {
-    await start(parseTerminal(input))
-    return share.view
+    await start(parseTerminal(input), parseTunnelKind(input, tunnels))
+    return currentView()
   })
   orca.panels.handle('share.stop', async () => {
     await stop('stopped')
-    return share.view
+    return currentView()
+  })
+  orca.panels.handle('tunnel.install', async () => {
+    await binary.install()
+    return currentView()
   })
   for (const decision of /** @type {const} */ (['approve', 'deny', 'kick'])) {
     orca.panels.handle(`guest.${decision}`, async (/** @type {unknown} */ input) => {
       share.decide(parseGuestId(input), decision)
-      return share.view
+      return currentView()
     })
   }
   orca.commands.register('share.status', async () => {

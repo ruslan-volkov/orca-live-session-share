@@ -2,6 +2,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, ServerResponse } from 'node:http'
+import { PROOF_HEADER } from './tunnel.mjs'
 import { CLOSE_CODE, handshakeAccept, WebSocketConnection } from './ws.mjs'
 
 /** @typedef {import('./share.mjs').Share} Share */
@@ -77,6 +78,8 @@ function clientOf(request) {
 export function createShareServer({ share, page, timers = globalThis }) {
   const token = randomBytes(24).toString('hex')
   const expectedToken = Buffer.from(token)
+  const probePath = `/${randomBytes(16).toString('hex')}`
+  const proof = randomBytes(16).toString('hex')
   /** @type {Set<WebSocketConnection>} */
   const connections = new Set()
   const server = createServer(handleRequest)
@@ -104,6 +107,7 @@ export function createShareServer({ share, page, timers = globalThis }) {
    * @param {ServerResponse} response
    */
   function handleRequest(request, response) {
+    if (accepting && request.url === probePath) response.setHeader(PROOF_HEADER, proof)
     if (authorizedPath(request) === '/' && request.method === 'GET') {
       respond(response, 200, 'text/html', page)
     } else {
@@ -159,7 +163,7 @@ export function createShareServer({ share, page, timers = globalThis }) {
   return {
     token,
 
-    /** @returns {Promise<number>} The port, chosen by the system. */
+    /** @returns {Promise<import('./tunnel.mjs').Origin>} The system chooses the port. */
     async listen() {
       server.listen(0, '127.0.0.1')
       listening = once(server, 'listening')
@@ -169,7 +173,8 @@ export function createShareServer({ share, page, timers = globalThis }) {
       pinger = timers.setInterval(() => {
         for (const conn of connections) conn.ping()
       }, PING_INTERVAL_MS)
-      return /** @type {import('node:net').AddressInfo} */ (server.address()).port
+      const { port } = /** @type {import('node:net').AddressInfo} */ (server.address())
+      return { port, probePath, proof }
     },
 
     /** Refuses new requests at once, then resolves when the port and every socket are closed. */

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import net from 'node:net'
 import { describe, test } from 'node:test'
+import { createShareServer } from '../src/server.mjs'
+import { PROOF_HEADER } from '../src/tunnel.mjs'
 import {
   clientFrame,
   guestId,
@@ -11,7 +13,7 @@ import {
   socketUrl,
   upgradeStatus,
 } from '../test-support/guests.mjs'
-import { hostView, liveShare } from '../test-support/orca.mjs'
+import { hostView, INSTALLED, liveShare, startShare } from '../test-support/orca.mjs'
 
 const APPROVED = { t: 'approved', terminal: { title: 'Fix the bug' } }
 const HELLO = JSON.stringify({ t: 'hello', guest: guestId(1), name: 'Ana' })
@@ -100,6 +102,22 @@ describe('token', () => {
 })
 
 describe('responses', () => {
+  test('prove which share they come from on the probe path only', async (t) => {
+    const share = { connected() {}, disconnected() {} }
+    const servers = [0, 1].map(() => createShareServer({ share, page: 'the page' }))
+    const [mine, other] = await Promise.all(servers.map((server) => server.listen()))
+    t.after(() => Promise.all(servers.map((server) => server.close())))
+    const get = (path) => fetch(`http://127.0.0.1:${mine.port}${path}`)
+    const probe = await get(mine.probePath)
+    assert.equal(probe.status, 404)
+    assert.equal(probe.headers.get(PROOF_HEADER), mine.proof)
+    assert.ok(!(await probe.text()).includes(mine.proof))
+    for (const path of ['/', `/?k=${servers[0].token}`, other.probePath, `${mine.probePath}?x`]) {
+      assert.equal((await get(path)).headers.get(PROOF_HEADER), null, path)
+    }
+    assert.notEqual(mine.proof, other.proof)
+  })
+
   test('carry the security headers, refusals included', async (t) => {
     const { link } = await liveShare(t)
     for (const url of [link, withToken(link, null)]) {
@@ -230,11 +248,12 @@ describe('stop', () => {
       startedAt: null,
       lastError: null,
       guests: [],
+      tunnel: INSTALLED,
     })
     for (const guest of [approved, pending, silent]) await assertEnded(guest, 'stopped')
     await assert.rejects(fetch(link), (error) => error.cause.code === 'ECONNREFUSED')
 
-    const next = await orca.request('share.start', { terminalId: 'term-1' })
+    const next = await startShare(orca, { terminalId: 'term-1', tunnel: 'local' })
     const oldToken = new URL(link).searchParams.get('k')
     assert.equal((await fetch(withToken(next.link, oldToken))).status, 404)
     assert.equal((await fetch(next.link)).status, 200)
@@ -259,7 +278,7 @@ describe('stop', () => {
     await join(link, guestId(2))
     await orca.request('guest.deny', { id: guestId(2) })
     await orca.request('share.stop')
-    const next = await orca.request('share.start', { terminalId: 'term-1' })
+    const next = await startShare(orca, { terminalId: 'term-1', tunnel: 'local' })
     await join(next.link, guestId(1))
     await join(next.link, guestId(2))
   })
