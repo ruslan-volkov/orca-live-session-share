@@ -12,6 +12,7 @@ import {
 } from '../test-support/cloudflared.mjs'
 import { guestId, openGuest } from '../test-support/guests.mjs'
 import { fakeOrca, hostView, liveShare, loadPlugin, startShare } from '../test-support/orca.mjs'
+import { manualTimers } from '../test-support/timers.mjs'
 
 const START = { terminalId: 'term-1', title: 'Fix the bug', tunnel: 'local' }
 
@@ -241,6 +242,102 @@ describe('a share that breaks', () => {
     const view = await hostView(orca, ({ phase }) => phase === 'idle')
     assert.deepEqual(view.lastError, { code: 'terminal-closed', message: 'no such terminal' })
     assert.equal(orca.reads, 5)
+  })
+
+  describe('when its terminal is closed', () => {
+    const CLOSED = {
+      code: 'terminal-closed',
+      message: 'The terminal was closed, so the share ended.',
+    }
+    /** Orca drops a closed terminal from its workspace and reads it as no lines, with no error. */
+    const close = (orca) => {
+      orca.context = { ...orca.context, terminals: [] }
+      orca.screen = []
+    }
+
+    test('ends with terminal-closed, even with nobody watching', async (t) => {
+      const { orca, timers } = await liveShare(t)
+      close(orca)
+      await timers.advance(2_000)
+      assert.equal((await orca.request('share.view')).phase, 'live', 'one check is not enough')
+      await timers.advance(2_000)
+      const view = await hostView(orca, ({ phase }) => phase === 'idle')
+      assert.deepEqual(view.lastError, CLOSED)
+      assert.equal(orca.reads, 0, 'the terminal was never read')
+    })
+
+    test('tells a guest who is watching', async (t) => {
+      const { orca, link, timers } = await liveShare(t)
+      const guest = await openGuest(link, { id: guestId(1) })
+      await guest.next()
+      await orca.request('guest.approve', { id: guestId(1) })
+      assert.equal((await guest.next()).t, 'approved')
+      close(orca)
+      await timers.advance(4_000)
+      let message = await guest.next()
+      while (message.t === 'screen') message = await guest.next()
+      assert.deepEqual(message, { t: 'ended', reason: 'terminal-closed' })
+    })
+
+    test('keeps a share whose terminal is missing from one check at a time', async (t) => {
+      const { orca, timers } = await liveShare(t)
+      const { context } = orca
+      for (let round = 0; round < 3; round++) {
+        close(orca)
+        await timers.advance(2_000)
+        orca.context = context
+        await timers.advance(2_000)
+      }
+      assert.equal((await orca.request('share.view')).phase, 'live')
+    })
+
+    test('keeps a share while Orca cannot list the terminals', async (t) => {
+      const { orca, timers } = await liveShare(t)
+      close(orca)
+      orca.listError = Object.assign(new Error('busy'), { code: 'unavailable' })
+      await timers.advance(10_000)
+      assert.equal((await orca.request('share.view')).phase, 'live')
+      orca.listError = null
+      await timers.advance(4_000)
+      assert.deepEqual((await hostView(orca, ({ phase }) => phase === 'idle')).lastError, CLOSED)
+    })
+
+    test('keeps a share while Orca lists only some of the terminals', async (t) => {
+      const { orca, timers } = await liveShare(t)
+      close(orca)
+      orca.listTruncated = true
+      await timers.advance(10_000)
+      assert.equal((await orca.request('share.view')).phase, 'live')
+    })
+
+    for (const [where, context] of [
+      ['another workspace', { workspaceId: 'workspace-2', terminals: [{ id: 'term-9' }] }],
+      ['no workspace', null],
+    ]) {
+      test(`does not watch a terminal while ${where} is focused`, async (t) => {
+        const orca = fakeOrca()
+        orca.context = context
+        const timers = manualTimers()
+        const plugin = loadPlugin(orca, { timers })
+        t.after(async () => {
+          const stopped = plugin.stop('stopped')
+          await timers.advance(1_000)
+          await stopped
+        })
+        assert.equal((await startShare(orca, START)).phase, 'live')
+        await timers.advance(10_000)
+        assert.equal((await orca.request('share.view')).phase, 'live')
+      })
+    }
+
+    test('stops watching when the share stops', async (t) => {
+      const { orca, timers } = await liveShare(t)
+      await orca.request('share.stop')
+      close(orca)
+      assert.equal((await startShare(orca, { ...START, terminalId: 'term-2' })).phase, 'live')
+      await timers.advance(10_000)
+      assert.equal((await orca.request('share.view')).phase, 'live', 'the old watch is gone')
+    })
   })
 })
 

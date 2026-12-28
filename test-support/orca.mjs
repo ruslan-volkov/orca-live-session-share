@@ -9,6 +9,15 @@ export function fakeOrca() {
     screen: ['$ ready'],
     readError: null,
     reads: 0,
+    /** The focused workspace. A closed terminal leaves `terminals` and reads as no lines. */
+    context: {
+      workspaceId: 'workspace-1',
+      branch: 'main',
+      displayName: 'my-project',
+      terminals: [{ id: 'term-1', title: 'Fix the bug' }],
+    },
+    listError: null,
+    listTruncated: false,
     posts: [],
     notifications: [],
     copied: [],
@@ -28,6 +37,11 @@ export function fakeOrca() {
           orca.reads++
           if (orca.readError) throw orca.readError
           return { lines: orca.screen, truncated: false }
+        }
+        if (method === 'workspace.readContext') return orca.context
+        if (method === 'terminal.list') {
+          if (orca.listError) throw orca.listError
+          return { terminals: orca.context?.terminals ?? [], truncated: orca.listTruncated }
         }
         if (method === 'notifications.show') {
           orca.notifications.push(params)

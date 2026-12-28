@@ -5,7 +5,7 @@
   "name": "Live Session Share",
   "version": "0.1.0",
   "description": "Share one terminal, read-only, with people who join from their browser through a link. You approve each guest.",
-  "engines": { "orca": ">=1.4.248" },
+  "engines": { "orca": ">=1.4.259" },
   "main": "src/worker.mjs",
   "capabilities": [
     { "kind": "terminal:read" },

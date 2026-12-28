@@ -6,7 +6,7 @@ import { createCloudflaredBinary } from './cloudflared-binary.mjs'
 import { createCloudflaredTunnel } from './cloudflared-tunnel.mjs'
 import { createShareServer, guestIo } from './server.mjs'
 import { Share } from './share.mjs'
-import { createPollingSource } from './terminal-source.mjs'
+import { createPollingSource, createTerminalWatch } from './terminal-source.mjs'
 import { createLocalTunnel, TunnelError } from './tunnel.mjs'
 
 /** @typedef {import('./cloudflared-binary.mjs').BinaryState} BinaryState */
@@ -27,6 +27,7 @@ import { createLocalTunnel, TunnelError } from './tunnel.mjs'
  * @property {ReturnType<typeof createShareServer>} server
  * @property {Tunnel} tunnel
  * @property {import('./terminal-source.mjs').TerminalSource} source
+ * @property {{ stop: () => void }} watch
  */
 
 /**
@@ -99,6 +100,12 @@ function parseGuestId(input) {
   if (typeof input?.id !== 'string') throw invalidParams('id must be a string.')
   return input.id
 }
+
+/**
+ * @param {{ id: string }[]} terminals
+ * @param {string} terminalId
+ */
+const isListed = (terminals, terminalId) => terminals.some(({ id }) => id === terminalId)
 
 /**
  * @param {number} count
@@ -297,7 +304,41 @@ export function createPlugin(
     orca.host.call('terminal.read', { terminalId, maxLines: MAX_LINES })
 
   /**
-   * Rejects when a share of this terminal could not work.
+   * The workspace that lists this terminal, or null when it is not the focused one.
+   * @param {string} terminalId
+   * @returns {Promise<string | null>}
+   */
+  async function workspaceOf(terminalId) {
+    const context = await orca.host.call('workspace.readContext').catch(() => null)
+    return (isListed(context?.terminals ?? [], terminalId) && context.workspaceId) || null
+  }
+
+  /**
+   * Ends the share when its terminal is closed, watched or not.
+   * @param {Terminal} terminal
+   * @param {string | null} workspaceId
+   */
+  function watchTerminal(terminal, workspaceId) {
+    if (!workspaceId) {
+      log('terminal: not in the focused workspace, so closing it will not end the share')
+      return { stop() {} }
+    }
+    return createTerminalWatch({
+      async isOpen() {
+        const { terminals, truncated } = await orca.host.call('terminal.list', { workspaceId })
+        return truncated || isListed(terminals, terminal.id)
+      },
+      onClosed: () =>
+        stop('terminal-closed', {
+          code: 'terminal-closed',
+          message: 'The terminal was closed, so the share ended.',
+        }),
+      timers,
+    })
+  }
+
+  /**
+   * Rejects when a share of this terminal could not work. Resolves with the terminal's workspace.
    * @param {Terminal} terminal
    * @param {TunnelKind} kind
    */
@@ -307,6 +348,7 @@ export function createPlugin(
     await readTerminal(terminal.id).catch((/** @type {any} */ error) => {
       throw codedError('terminal_unreadable', `Orca cannot read this terminal: ${error.message}`)
     })
+    return workspaceOf(terminal.id)
   }
 
   /**
@@ -316,7 +358,7 @@ export function createPlugin(
    */
   async function start(terminal, kind) {
     const { signal } = checks
-    await checkStart(terminal, kind)
+    const workspaceId = await checkStart(terminal, kind)
     if (signal.aborted) return teardown
 
     const server = createShareServer({ share, page: GUEST_PAGE, timers })
@@ -329,7 +371,7 @@ export function createPlugin(
       timers,
     })
     share.start(terminal, source.latest)
-    run = { server, tunnel, source }
+    run = { server, tunnel, source, watch: watchTerminal(terminal, workspaceId) }
     publish(run)
   }
 
@@ -365,8 +407,9 @@ export function createPlugin(
     checks.abort()
     checks = new AbortController()
     if (!run) return teardown
-    const { server, tunnel, source } = run
+    const { server, tunnel, source, watch } = run
     run = null
+    watch.stop()
     source.setActive(false)
     share.stop(reason, error)
     teardown = server
