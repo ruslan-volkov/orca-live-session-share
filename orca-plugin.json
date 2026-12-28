@@ -1,0 +1,23 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "live-session-share",
+  "name": "Live Session Share",
+  "version": "0.1.0",
+  "description": "Share one terminal, read-only, with people who join from their browser through a link. You approve each guest.",
+  "engines": { "orca": ">=1.4.248" },
+  "main": "src/worker.mjs",
+  "capabilities": [{ "kind": "terminal:read" }, { "kind": "notifications:show" }],
+  "contributes": {
+    "commands": [{ "id": "share.status", "title": "Live Session Share: Show Status" }],
+    "statusBarItems": [
+      {
+        "id": "share",
+        "text": "Not sharing",
+        "icon": "terminal",
+        "tooltip": "Live Session Share",
+        "command": "share.status"
+      }
+    ]
+  }
+}
