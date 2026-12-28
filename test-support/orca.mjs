@@ -11,6 +11,7 @@ export function fakeOrca() {
     reads: 0,
     posts: [],
     notifications: [],
+    copied: [],
     statusBar: [],
     logs: [],
     request: (name, input) => handlers.get(name)(input, {}),
@@ -49,26 +50,28 @@ export const INSTALLED = {
   path: '/nonexistent/cloudflared',
 }
 
-/** The plugin on a fake Orca, kept away from the real cache folder. */
+/** The plugin on a fake Orca, kept away from the real cache folder and the real clipboard. */
 export function loadPlugin(orca, { createTunnel, ...options } = {}) {
   return createPlugin(orca, {
     binary: {
       state: INSTALLED,
+      installError: null,
       check: async () => INSTALLED,
       install: async () => {},
       onChange: () => {},
     },
+    clipboard: { copy: async (text) => void orca.copied.push(text) },
     tunnels: createTunnel && { local: { needsBinary: false, create: createTunnel } },
     ...options,
   })
 }
 
 /** The whole plugin on a fake Orca, with a share already live. Stops when the test ends. */
-export async function liveShare(t, { screen, createTunnel } = {}) {
+export async function liveShare(t, { screen, ...options } = {}) {
   const orca = fakeOrca()
   if (screen) orca.screen = screen
   const timers = manualTimers()
-  const plugin = loadPlugin(orca, { timers, createTunnel })
+  const plugin = loadPlugin(orca, { timers, ...options })
   t.after(async () => {
     const stopped = plugin.stop('stopped')
     await timers.advance(1_000)

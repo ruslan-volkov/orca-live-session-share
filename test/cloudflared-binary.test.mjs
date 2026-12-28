@@ -130,6 +130,7 @@ describe('install', () => {
     const response = Promise.withResolvers()
     const { binary, downloads } = await setUp(t, { fetch: () => response.promise })
     const installing = binary.install()
+    assert.equal(binary.state.state, 'installing', 'before anything is read')
     await until(() => downloads.length === 1)
     assert.deepEqual(await binary.check(), { state: 'installing', version: '2026.12.2' })
     response.resolve(new Response(EXECUTABLE))
@@ -168,6 +169,9 @@ describe('an install that fails leaves nothing behind and can be tried again', (
     const { binary, folder, states } = scene
     await assert.rejects(binary.install(), { ...FAILED, message: reason })
     assert.equal(binary.state.state, 'missing')
+    assert.match(binary.installError, reason)
+    await binary.check()
+    assert.match(binary.installError, reason, 'a check does not make it go away')
     assert.deepEqual(states.slice(-2), ['installing', 'missing'])
     const left = spawnSync('find', [folder, '-type', 'f'], { encoding: 'utf8' }).stdout
     assert.equal(left, '')
@@ -178,8 +182,11 @@ describe('an install that fails leaves nothing behind and can be tried again', (
     scene.download = Buffer.from(EXECUTABLE).fill('#', 0, 1).fill('?', 1, 2)
     await assertFails(scene, /not the expected cloudflared/)
     scene.download = EXECUTABLE
-    await scene.binary.install()
+    const installing = scene.binary.install()
+    assert.equal(scene.binary.installError, null)
+    await installing
     assert.equal(scene.binary.state.state, 'ready')
+    assert.equal(scene.binary.installError, null)
   })
 
   test('an archive with another file in it', async (t) => {

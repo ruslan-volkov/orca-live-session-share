@@ -1,0 +1,98 @@
+import { INSTALLED } from './orca.mjs'
+
+const MINUTE = 60_000
+const now = Date.now()
+
+const IPHONE_CHROME =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 19_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/144.0.7559.53 Mobile/15E148 Safari/604.1'
+const LINUX_FIREFOX = 'Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0'
+
+export const LINK = `https://made-up-words-here.trycloudflare.com/?k=${'0123456789abcdef'.repeat(3)}`
+
+export const WAITING = {
+  id: 'a'.repeat(32),
+  name: 'Ana',
+  status: 'pending',
+  requestedAt: now - MINUTE,
+  approvedAt: null,
+  connections: 1,
+  country: 'FR',
+  userAgent: IPHONE_CHROME,
+}
+export const WATCHING = {
+  id: 'b'.repeat(32),
+  name: 'Bo',
+  status: 'approved',
+  requestedAt: now - 3 * MINUTE,
+  approvedAt: now - 2 * MINUTE,
+  connections: 1,
+  country: 'DE',
+  userAgent: LINUX_FIREFOX,
+}
+export const AWAY = { ...WATCHING, id: 'c'.repeat(32), name: 'Cy', connections: 0 }
+
+const idle = {
+  phase: 'idle',
+  terminal: null,
+  link: null,
+  requestedAt: null,
+  startedAt: null,
+  lastError: null,
+  guests: [],
+  tunnel: INSTALLED,
+  installError: null,
+}
+const missing = {
+  ...idle,
+  tunnel: {
+    state: 'missing',
+    version: '2026.12.2',
+    downloadUrl:
+      'https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-darwin-arm64.tgz',
+    downloadBytes: 20_120_113,
+  },
+}
+const starting = {
+  ...idle,
+  phase: 'starting',
+  terminal: { id: 'term-1', title: 'Fix the bug' },
+  requestedAt: now - 5 * MINUTE,
+}
+const live = { ...starting, phase: 'live', link: LINK, startedAt: now - 4 * MINUTE }
+
+/** What the worker says in each state that the panel draws differently. */
+export const VIEWS = {
+  unsupported: { ...idle, tunnel: { state: 'unsupported', platform: 'win32-x64' } },
+  missing,
+  installFailed: {
+    ...missing,
+    installError:
+      'cloudflared was not installed (ENOTFOUND). Check your internet connection and free disk space, then try again.',
+  },
+  installing: { ...idle, tunnel: { state: 'installing', version: '2026.12.2' } },
+  idle,
+  ended: {
+    ...idle,
+    lastError: {
+      code: 'tunnel-exited',
+      message:
+        'cloudflared stopped, so the link does not work. Check your internet connection and share again.',
+    },
+  },
+  starting,
+  live,
+  guests: { ...live, guests: [WAITING, WATCHING, AWAY] },
+  stopping: { ...live, phase: 'stopping', link: null },
+}
+
+/** What Orca says about the focused workspace. The second terminal has no title. */
+export const WORKSPACE = {
+  workspaceId: 'workspace-1',
+  branch: 'main',
+  displayName: 'my-project',
+  terminals: [
+    { id: 'term-1', title: 'Fix the bug' },
+    { id: 'term-2' },
+    { id: 'term-3', title: 'zsh' },
+  ],
+}

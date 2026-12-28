@@ -43,7 +43,8 @@
  * @property {Phase} phase
  * @property {Terminal | null} terminal
  * @property {string | null} link
- * @property {number | null} startedAt
+ * @property {number | null} requestedAt When the host asked for this share.
+ * @property {number | null} startedAt When its link was ready.
  * @property {ShareError | null} lastError
  * @property {GuestView[]} guests
  */
@@ -129,6 +130,8 @@ export class Share {
   /** @type {string | null} */
   #link = null
   /** @type {number | null} */
+  #requestedAt = null
+  /** @type {number | null} */
   #startedAt = null
   /** @type {ShareError | null} */
   #lastError = null
@@ -162,6 +165,7 @@ export class Share {
       phase: this.#phase,
       terminal: this.#terminal,
       link: this.#link,
+      requestedAt: this.#requestedAt,
       startedAt: this.#startedAt,
       lastError: this.#lastError,
       guests,
@@ -176,6 +180,7 @@ export class Share {
     this.#enter('start')
     this.#terminal = terminal
     this.#latestFrame = latestFrame
+    this.#requestedAt = this.#now()
     this.#lastError = null
     this.#changed()
   }
@@ -205,6 +210,7 @@ export class Share {
   stopped() {
     this.#enter('stopped')
     this.#terminal = null
+    this.#requestedAt = null
     this.#startedAt = null
     this.#latestFrame = () => null
     this.#changed()

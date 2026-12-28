@@ -88,6 +88,7 @@ describe('start', () => {
     assert.equal(view.phase, 'live')
     assert.deepEqual(view.terminal, { id: 'term-1', title: 'Fix the bug' })
     assert.ok(Math.abs(Date.now() - view.startedAt) < 5_000)
+    assert.ok(Math.abs(view.startedAt - view.requestedAt) < 5_000)
   })
 
   test('refuses a second share and keeps the first', async (t) => {
@@ -129,7 +130,7 @@ describe('start', () => {
       message: /no such terminal/,
     })
     assert.equal(orca.reads, 1)
-    assert.deepEqual(orca.posts, [])
+    assert.ok(orca.posts.every(({ payload }) => payload.phase === 'idle'))
     assert.equal((await orca.request('share.view')).phase, 'idle')
   })
 
@@ -148,6 +149,7 @@ describe('start', () => {
     assert.deepEqual(
       orca.posts.map(({ event, payload }) => [event, payload.phase]),
       [
+        ['share.changed', 'idle'],
         ['share.changed', 'starting'],
         ['share.changed', 'live'],
       ],
@@ -239,6 +241,39 @@ describe('a share that breaks', () => {
     const view = await hostView(orca, ({ phase }) => phase === 'idle')
     assert.deepEqual(view.lastError, { code: 'terminal-closed', message: 'no such terminal' })
     assert.equal(orca.reads, 5)
+  })
+})
+
+describe('the link', () => {
+  test('is copied to the clipboard on request', async (t) => {
+    const { orca, link, view } = await liveShare(t)
+    assert.deepEqual(orca.copied, [])
+    assert.deepEqual(await orca.request('share.copyLink'), view)
+    assert.deepEqual(orca.copied, [link])
+  })
+
+  test('is not copied while there is none', async () => {
+    const orca = fakeOrca()
+    loadPlugin(orca, { createTunnel: () => fakeTunnel().api })
+    const refused = () => assert.rejects(orca.request('share.copyLink'), { code: 'conflict' })
+    await refused()
+    await orca.request('share.start', START)
+    await refused()
+    await orca.request('share.stop')
+    await refused()
+    assert.deepEqual(orca.copied, [])
+  })
+
+  test('is still shown when no copy program works, and its token reaches no log', async (t) => {
+    const clipboard = { copy: () => Promise.reject(new Error('spawn xsel ENOENT')) }
+    const { orca, link } = await liveShare(t, { clipboard })
+    await assert.rejects(orca.request('share.copyLink'), {
+      code: 'copy_unavailable',
+      message: 'Could not copy the link. Select it and copy it yourself.',
+    })
+    assert.equal((await orca.request('share.view')).link, link)
+    assert.match(orca.logs.join('\n'), /clipboard: spawn xsel ENOENT/)
+    assert.ok(!orca.logs.join('\n').includes(new URL(link).searchParams.get('k')))
   })
 })
 
@@ -369,6 +404,7 @@ describe('the public link', () => {
   /** The plugin with nothing installed yet. Its download is a fake cloudflared. */
   async function setUp(t, executable) {
     const cloudflared = await fakeCloudflared(t, executable)
+    const network = { fetch: async () => new Response(content) }
     const content = Buffer.from(`#!/bin/sh\nexec '${cloudflared.path}' "$@"\n`)
     const edge = forwardingEdge(cloudflared)
     const options = {
@@ -382,7 +418,7 @@ describe('the public link', () => {
           downloadBytes: content.length,
         },
       },
-      fetch: async () => new Response(content),
+      fetch: () => network.fetch(),
     }
     /** Starts the worker. A second call is a restart: nothing in memory survives. */
     function boot() {
@@ -392,8 +428,16 @@ describe('the public link', () => {
       t.after(() => plugin.stop('stopped'))
       return orca
     }
-    return { orca: boot(), boot, cloudflared, edge }
+    return { orca: boot(), boot, cloudflared, edge, network }
   }
+
+  async function install(orca) {
+    await orca.request('tunnel.install')
+    await hostView(orca, ({ tunnel }) => tunnel.state !== 'installing')
+  }
+
+  const installs = (orca) =>
+    orca.posts.map(({ event, payload }) => [event, payload.tunnel.state, payload.installError])
 
   const { tunnel: _local, ...PUBLIC_START } = START
 
@@ -407,24 +451,55 @@ describe('the public link', () => {
     assert.equal(before.phase, 'idle')
     assert.equal(before.lastError, null)
     assert.equal(before.tunnel.state, 'missing')
-    assert.deepEqual(orca.posts, [])
     assert.equal(orca.reads, 0)
     assert.equal(cloudflared.wasStarted(), false)
 
-    const after = await orca.request('tunnel.install')
-    assert.equal(after.tunnel.state, 'ready')
-    assert.deepEqual(
-      orca.posts.map(({ event, payload }) => [event, payload.phase, payload.tunnel.state]),
-      [
-        ['share.changed', 'idle', 'installing'],
-        ['share.changed', 'idle', 'ready'],
-      ],
-    )
+    await install(orca)
+    assert.ok(orca.posts.every(({ payload }) => payload.phase === 'idle'))
+    assert.deepEqual(installs(orca), [
+      ['share.changed', 'missing', null],
+      ['share.changed', 'installing', null],
+      ['share.changed', 'ready', null],
+    ])
+  })
+
+  test('install answers while the download runs, and its failure follows in the view', async (t) => {
+    const { orca, network } = await setUp(t)
+    const { fetch } = network
+    const response = Promise.withResolvers()
+    network.fetch = async () => {
+      await response.promise
+      throw new Error('no network')
+    }
+    const answer = await orca.request('tunnel.install')
+    assert.equal(answer.tunnel.state, 'installing')
+    assert.equal(answer.installError, null)
+
+    response.resolve()
+    const failed = await hostView(orca, ({ tunnel }) => tunnel.state === 'missing')
+    assert.match(failed.installError, /no network.*try again/)
+    network.fetch = fetch
+    await install(orca)
+    assert.deepEqual(installs(orca), [
+      ['share.changed', 'missing', null],
+      ['share.changed', 'installing', null],
+      ['share.changed', 'missing', failed.installError],
+      ['share.changed', 'installing', null],
+      ['share.changed', 'ready', null],
+    ])
+  })
+
+  test('install is refused at once where cloudflared does not run', async () => {
+    const orca = fakeOrca()
+    const options = { platform: 'win32-x64', folder: '/nonexistent', log: orca.log }
+    loadPlugin(orca, { binary: createCloudflaredBinary(options) })
+    await assert.rejects(orca.request('tunnel.install'), { code: 'tunnel_unsupported' })
+    assert.equal((await orca.request('share.view')).tunnel.state, 'unsupported')
   })
 
   test('shows a guest the terminal, and its token reaches no log', async (t) => {
     const { orca, cloudflared } = await setUp(t)
-    await orca.request('tunnel.install')
+    await install(orca)
     const view = await startShare(orca, PUBLIC_START)
     assert.equal(view.phase, 'live')
     assert.equal(view.tunnel.state, 'ready')
@@ -446,7 +521,7 @@ describe('the public link', () => {
 
   test('is not shown when it leads to another server', async (t) => {
     const { orca, cloudflared, edge } = await setUp(t)
-    await orca.request('tunnel.install')
+    await install(orca)
     edge.respond = () => ({ status: 200, headers: {} })
     const view = await startShare(orca, PUBLIC_START)
     assert.equal(view.phase, 'idle')
@@ -458,7 +533,7 @@ describe('the public link', () => {
   test('tells the host what to do when Cloudflare refuses', async (t) => {
     const output = OUTPUT.requesting + OUTPUT.refused
     const { orca } = await setUp(t, { output, then: 'exit 1' })
-    await orca.request('tunnel.install')
+    await install(orca)
     const { phase, lastError } = await startShare(orca, PUBLIC_START)
     assert.equal(phase, 'idle')
     assert.deepEqual(lastError, {
@@ -469,7 +544,16 @@ describe('the public link', () => {
 
   test('is known to be possible from the first view after a restart', async (t) => {
     const { orca, boot } = await setUp(t)
-    await orca.request('tunnel.install')
+    await install(orca)
     assert.equal((await boot().request('share.view')).tunnel.state, 'ready')
+  })
+
+  test('a restarted worker posts its view once, for a panel that stayed open', async (t) => {
+    const { orca, boot } = await setUp(t)
+    await install(orca)
+    const { posts, request } = boot()
+    const view = await request('share.view')
+    assert.equal(view.tunnel.state, 'ready')
+    assert.deepEqual(posts, [{ event: 'share.changed', payload: view }])
   })
 })

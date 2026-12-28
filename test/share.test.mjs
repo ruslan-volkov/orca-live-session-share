@@ -41,24 +41,27 @@ function setUp({ phase = 'live' } = {}) {
 
 describe('phase', () => {
   test('goes idle, starting, live, stopping, idle and publishes each step', () => {
-    const { share, views } = setUp({ phase: 'idle' })
+    const { share, views, setTime } = setUp({ phase: 'idle' })
     assert.equal(share.view.phase, 'idle')
     share.start(terminal, () => null)
+    setTime(9_000)
     share.ready('http://host/?k=token')
     share.stop('stopped')
     share.stopped()
+    const starting = {
+      phase: 'starting',
+      terminal,
+      link: null,
+      requestedAt: 1_000,
+      startedAt: null,
+      lastError: null,
+      guests: [],
+    }
     assert.deepEqual(views, [
-      { phase: 'starting', terminal, link: null, startedAt: null, lastError: null, guests: [] },
-      {
-        phase: 'live',
-        terminal,
-        link: 'http://host/?k=token',
-        startedAt: 1_000,
-        lastError: null,
-        guests: [],
-      },
-      { phase: 'stopping', terminal, link: null, startedAt: 1_000, lastError: null, guests: [] },
-      { phase: 'idle', terminal: null, link: null, startedAt: null, lastError: null, guests: [] },
+      starting,
+      { ...starting, phase: 'live', link: 'http://host/?k=token', startedAt: 9_000 },
+      { ...starting, phase: 'stopping', startedAt: 9_000 },
+      { ...starting, phase: 'idle', terminal: null, requestedAt: null },
     ])
   })
 

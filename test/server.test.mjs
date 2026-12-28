@@ -245,10 +245,12 @@ describe('stop', () => {
       phase: 'idle',
       terminal: null,
       link: null,
+      requestedAt: null,
       startedAt: null,
       lastError: null,
       guests: [],
       tunnel: INSTALLED,
+      installError: null,
     })
     for (const guest of [approved, pending, silent]) await assertEnded(guest, 'stopped')
     await assert.rejects(fetch(link), (error) => error.cause.code === 'ECONNREFUSED')

@@ -27,8 +27,10 @@ import { gunzip } from 'node:zlib'
 /**
  * @typedef {object} CloudflaredBinary
  * @property {BinaryState} state The latest known state.
+ * @property {string | null} installError Why the last install failed.
  * @property {() => Promise<BinaryState>} check Reads the disk again, hash included.
- * @property {() => Promise<void>} install Downloads cloudflared unless it is ready.
+ * @property {() => Promise<void>} install
+ *   Enters `installing` before it returns, then downloads cloudflared unless it is ready.
  * @property {(callback: () => void) => void} onChange
  */
 
@@ -143,6 +145,8 @@ export function createCloudflaredBinary({
   }
   /** @type {BinaryState} */
   let state = release ? missing : { state: 'unsupported', platform }
+  /** @type {string | null} */
+  let installError = null
   let changed = () => {}
   /** @type {Promise<void> | null} */
   let installing = null
@@ -151,6 +155,7 @@ export function createCloudflaredBinary({
   function enter(next) {
     const isNews = next.state !== state.state
     state = next
+    if (state.state !== 'missing') installError = null
     if (isNews) changed()
   }
 
@@ -226,9 +231,9 @@ export function createCloudflaredBinary({
   }
 
   async function runInstall() {
+    enter({ state: 'installing', version: VERSION })
     const found = await readDisk()
     if (found.state === 'ready') return enter(found)
-    enter({ state: 'installing', version: VERSION })
     log(`cloudflared: downloading version ${VERSION} for ${platform}`)
     try {
       await replace()
@@ -236,8 +241,8 @@ export function createCloudflaredBinary({
     } catch (/** @type {any} */ cause) {
       const reason = cause.cause?.code ?? cause.code ?? cause.message
       log(`cloudflared: not installed, ${reason}`)
-      const message = `cloudflared was not installed (${reason}). Check your internet connection and free disk space, then try again.`
-      throw Object.assign(new Error(message, { cause }), { code: 'tunnel_install_failed' })
+      installError = `cloudflared was not installed (${reason}). Check your internet connection and free disk space, then try again.`
+      throw Object.assign(new Error(installError, { cause }), { code: 'tunnel_install_failed' })
     } finally {
       enter(await readDisk())
     }
@@ -257,6 +262,9 @@ export function createCloudflaredBinary({
   return {
     get state() {
       return state
+    },
+    get installError() {
+      return installError
     },
     check,
     install,

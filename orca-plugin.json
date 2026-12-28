@@ -7,8 +7,21 @@
   "description": "Share one terminal, read-only, with people who join from their browser through a link. You approve each guest.",
   "engines": { "orca": ">=1.4.248" },
   "main": "src/worker.mjs",
-  "capabilities": [{ "kind": "terminal:read" }, { "kind": "notifications:show" }],
+  "capabilities": [
+    { "kind": "terminal:read" },
+    { "kind": "workspace:read" },
+    { "kind": "notifications:show" }
+  ],
   "contributes": {
+    "panels": [
+      {
+        "id": "share",
+        "title": "Live Session Share",
+        "icon": "link",
+        "entry": "src/panel.jsx",
+        "ui": "components"
+      }
+    ],
     "commands": [{ "id": "share.status", "title": "Live Session Share: Show Status" }],
     "statusBarItems": [
       {

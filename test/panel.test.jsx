@@ -1,0 +1,333 @@
+import { setImmediate as nextTurn } from 'node:timers/promises'
+import { afterEach, assert, describe, hostError, mockHost, mount, test } from 'orca/testing'
+import * as panelModule from '../src/panel.jsx'
+import { AWAY, LINK, VIEWS, WAITING, WATCHING, WORKSPACE } from '../test-support/views.mjs'
+
+let panel
+
+afterEach(async () => {
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.warnings, [])
+  assert.deepEqual(panel.refusals, [])
+  await panel.unmount()
+})
+
+/** Shows the panel. `answers` holds what the worker answers, by request. */
+async function open(view, { context = WORKSPACE, ...answers } = {}) {
+  const host = mockHost({ requests: { 'share.view': view, ...answers } })
+  panel = await mount(panelModule, { host })
+  await panel.emit('workspace.changed', { context })
+}
+
+/** The requests that presses sent, without the one for the first view. */
+const sent = () =>
+  panel.host
+    .callsOf('plugin.request')
+    .slice(1)
+    .map(({ name, input }) => (input === undefined ? [name] : [name, input]))
+
+const button = (text) => panel.find({ type: 'Button', text })
+const buttons = () => panel.findAll({ type: 'Button' }).map(({ text }) => text)
+const shows = (text) => panel.find({ text }) !== null
+const callouts = () =>
+  panel.findAll({ type: 'Callout' }).map(({ props, text }) => [props.tone, props.title, text])
+const times = () => panel.findAll({ type: 'RelativeTime' }).map(({ props }) => props.at)
+
+const refuse = (message) => () => {
+  throw hostError('action_failed', message)
+}
+
+/** An answer the test gives when it wants to. */
+function pending() {
+  const { promise, resolve } = Promise.withResolvers()
+  return { answer: () => promise, resolve }
+}
+
+async function untilDrawn() {
+  for (let turn = 0; turn < 5; turn++) await nextTurn()
+}
+
+describe('before the first view', () => {
+  test('a worker that does not answer can be asked again', async () => {
+    let view = refuse('The plugin worker is not running.')
+    const retry = pending()
+    await open(() => view())
+    assert.deepEqual(callouts(), [['danger', undefined, 'The plugin worker is not running.']])
+    assert.deepEqual(buttons(), ['Try again'])
+
+    view = retry.answer
+    const pressing = panel.press(button('Try again'))
+    await untilDrawn()
+    assert.ok(panel.find({ type: 'Spinner' }))
+    assert.deepEqual(callouts(), [])
+    retry.resolve(VIEWS.idle)
+    await pressing
+    assert.ok(shows('Share a terminal'))
+  })
+
+  test('a view that the worker posts replaces the error', async () => {
+    await open(refuse('The plugin worker is not running.'))
+    await panel.post('share.changed', VIEWS.idle)
+    assert.ok(shows('Share a terminal'))
+    assert.deepEqual(callouts(), [])
+  })
+})
+
+test('a computer that cannot share is told what sharing needs', async () => {
+  await open(VIEWS.unsupported)
+  const [[tone, title, text]] = callouts()
+  assert.equal(tone, 'warning')
+  assert.equal(title, 'Sharing is not available on this computer')
+  assert.match(text, /macOS or Linux on an x64 or arm64 processor/)
+  assert.deepEqual(buttons(), [])
+})
+
+describe('without cloudflared', () => {
+  test('says what will be downloaded, then installs it on request', async () => {
+    await open(VIEWS.missing, { 'tunnel.install': VIEWS.installing })
+    assert.ok(shows('Set up sharing'))
+    assert.deepEqual(panel.find({ type: 'KeyValue' }).props.items, [
+      { label: 'Version', value: '2026.12.2' },
+      { label: 'Size', value: '20 MB' },
+      { label: 'From', value: 'github.com/cloudflare/cloudflared' },
+    ])
+    assert.deepEqual(callouts(), [])
+
+    await panel.press(button('Install cloudflared'))
+    assert.deepEqual(sent(), [['tunnel.install']])
+    assert.equal(panel.find({ type: 'Spinner' }).label, 'Downloading cloudflared')
+    assert.deepEqual(buttons(), [])
+
+    await panel.post('share.changed', VIEWS.idle)
+    assert.ok(shows('Share a terminal'))
+  })
+
+  test('says why the last install failed', async () => {
+    await open(VIEWS.installing)
+    await panel.post('share.changed', VIEWS.installFailed)
+    assert.deepEqual(callouts(), [['danger', undefined, VIEWS.installFailed.installError]])
+    assert.ok(button('Install cloudflared'))
+  })
+})
+
+describe('picking a terminal', () => {
+  const context = {
+    ...WORKSPACE,
+    terminals: [
+      { id: 'term-1', title: 'zsh' },
+      { id: 'term-2', title: 'claude' },
+    ],
+  }
+  const shareNth = (n) => panel.press(panel.findAll({ type: 'Button', text: 'Share' })[n - 1])
+
+  test('Share starts a share of the terminal beside it', async () => {
+    await open(VIEWS.idle, { context, 'share.start': VIEWS.starting })
+    assert.ok(shows('my-project'))
+    assert.ok(shows('zsh'))
+    await shareNth(2)
+    assert.deepEqual(sent(), [['share.start', { terminalId: 'term-2', title: 'claude' }]])
+    assert.ok(button('Cancel'))
+  })
+
+  test('a terminal without a title is named by its position', async () => {
+    const terminals = [
+      { id: 'term-1', title: 'zsh' },
+      { id: 'term-2' },
+      { id: 'term-3', title: ' ' },
+    ]
+    await open(VIEWS.idle, { context: { ...context, terminals }, 'share.start': VIEWS.starting })
+    assert.ok(shows('Terminal 2'))
+    assert.ok(shows('Terminal 3'))
+    await shareNth(2)
+    assert.deepEqual(sent(), [['share.start', { terminalId: 'term-2', title: 'Terminal 2' }]])
+  })
+
+  test('the list follows the focused workspace', async () => {
+    await open(VIEWS.idle, { context: null })
+    assert.ok(panel.find({ type: 'EmptyState', label: 'No workspace is open' }))
+    assert.deepEqual(buttons(), [])
+    await panel.emit('workspace.changed', { context: { ...context, terminals: [] } })
+    assert.ok(panel.find({ type: 'EmptyState', label: 'No terminal is open' }))
+    assert.deepEqual(buttons(), [])
+    await panel.emit('workspace.changed', { context })
+    assert.deepEqual(buttons(), ['Share', 'Share'])
+    await panel.emit('workspace.changed', { context: null })
+    assert.deepEqual(buttons(), [])
+  })
+
+  test('the longest names Orca sends can be drawn', async () => {
+    const title = 'x'.repeat(512)
+    const terminals = Array.from({ length: 50 }, (_, n) => ({
+      id: String(n).padEnd(1_024, '-'),
+      title,
+    }))
+    await open(VIEWS.idle, { context: { ...context, displayName: title, terminals } })
+    assert.equal(buttons().length, 50)
+    await panel.emit('workspace.changed', {
+      context: { ...context, displayName: title, terminals: [] },
+    })
+    assert.deepEqual(buttons(), [])
+  })
+
+  test('says why the last share ended', async () => {
+    await open(VIEWS.ended)
+    const [[tone, title, text]] = callouts()
+    assert.deepEqual([tone, title], ['warning', 'The last share ended'])
+    assert.ok(text.includes(VIEWS.ended.lastError.message))
+    assert.equal(button('Share').disabled, false)
+  })
+})
+
+test('a share that starts says how long it can take, and can be cancelled', async () => {
+  await open(VIEWS.starting, { 'share.stop': VIEWS.idle })
+  assert.ok(shows('Fix the bug'))
+  assert.ok(panel.find({ type: 'Spinner' }))
+  assert.ok(shows(/a few seconds.*several minutes/))
+  assert.deepEqual(times(), [VIEWS.starting.requestedAt])
+  await panel.press(button('Cancel'))
+  assert.deepEqual(sent(), [['share.stop']])
+  assert.ok(shows('Share a terminal'))
+})
+
+describe('a live share', () => {
+  test('shows what is shared, since when, and stops on request', async () => {
+    await open(VIEWS.live, { 'share.stop': VIEWS.idle })
+    assert.equal(panel.find({ type: 'Heading' }).text, 'Fix the bug Live')
+    assert.ok(shows(/^Read-only/))
+    assert.deepEqual(times(), [VIEWS.live.startedAt])
+    assert.ok(shows(/^No guests right now/))
+    await panel.press(button('Stop sharing'))
+    assert.deepEqual(sent(), [['share.stop']])
+    assert.ok(shows('Share a terminal'))
+  })
+
+  test('its link can be selected, and copied until there is another one', async () => {
+    await open(VIEWS.live, { 'share.copyLink': VIEWS.live })
+    assert.equal(panel.valueOf({ type: 'Input' }), LINK)
+    assert.equal(panel.find({ type: 'Input' }).props.onChange, undefined, 'read-only')
+    await panel.press(button('Copy link'))
+    assert.deepEqual(sent(), [['share.copyLink']])
+    assert.ok(button('Copied'))
+    assert.equal(button('Copy link'), null)
+
+    const next = 'https://other-words.trycloudflare.com/?k=other'
+    await panel.post('share.changed', { ...VIEWS.live, link: next })
+    assert.equal(panel.valueOf({ type: 'Input' }), next)
+    assert.ok(button('Copy link'))
+    assert.equal(button('Copied'), null)
+  })
+
+  test('says so when the link was not copied', async () => {
+    const message = 'Could not copy the link. Select it and copy it yourself.'
+    await open(VIEWS.live, { 'share.copyLink': refuse(message) })
+    await panel.press(button('Copy link'))
+    assert.deepEqual(callouts(), [['danger', undefined, message]])
+    assert.ok(button('Copy link'))
+    assert.equal(button('Copied'), null)
+  })
+
+  describe('with guests', () => {
+    const second = { ...WAITING, id: 'd'.repeat(32), name: 'Di', requestedAt: 5, userAgent: null }
+    const view = { ...VIEWS.live, guests: [WATCHING, WAITING, AWAY, second] }
+    /** What a person reads about one guest. */
+    const guest = ({ id }) => panel.find({ type: 'ListItem', testId: id })
+    const inside = ({ id }, text) =>
+      panel
+        .findAll({ type: 'Button', text })
+        .find(({ path }) => path.startsWith(`${guest({ id }).path}/`))
+
+    test('says who waits, from where and since when', async () => {
+      await open({ ...view, guests: [WAITING, second] })
+      assert.match(guest(WAITING).text, /^Ana\s*France · Chrome on iPhone\s*Asked/)
+      assert.match(guest(second).text, /^Di\s*France\s*Asked/)
+      assert.deepEqual(times(), [view.startedAt, WAITING.requestedAt, second.requestedAt])
+      assert.ok(shows(/choose their own name.*only people you expect/))
+      assert.ok(!shows(/^No guests/))
+    })
+
+    test('says who watches and who is away', async () => {
+      await open({ ...view, guests: [WATCHING, AWAY] })
+      assert.match(guest(WATCHING).text, /^Bo\s*Watching\s*Germany · Firefox on Linux/)
+      assert.match(guest(AWAY).text, /^Cy\s*Away/)
+      assert.deepEqual(buttons(), ['Copy link', 'Remove', 'Remove', 'Stop sharing'])
+      assert.ok(!shows(/choose their own name/))
+    })
+
+    for (const [text, request, target] of [
+      ['Approve', 'guest.approve', second],
+      ['Deny', 'guest.deny', second],
+      ['Remove', 'guest.kick', AWAY],
+    ]) {
+      test(`${text} is about the guest beside it`, async () => {
+        const rest = view.guests.filter(({ id }) => id !== target.id)
+        await open(view, { [request]: { ...view, guests: rest } })
+        await panel.press(inside(target, text))
+        assert.deepEqual(sent(), [[request, { id: target.id }]])
+        assert.equal(guest(target), null)
+        assert.ok(guest(WAITING))
+      })
+    }
+
+    test('draws a name as the text it is', async () => {
+      const name = '**<b>Ana</b>** [x](y)'
+      await open({ ...view, guests: [{ ...WAITING, name }] })
+      assert.equal(panel.find({ text: name }).type, 'Text')
+    })
+  })
+})
+
+test('a share that stops offers nothing to press', async () => {
+  await open(VIEWS.stopping)
+  assert.equal(panel.find({ type: 'Spinner' }).label, 'Stopping the share')
+  assert.deepEqual(buttons(), [])
+})
+
+describe('a request', () => {
+  test('that is refused says why, until the next one', async () => {
+    let start = refuse('Orca cannot read this terminal: no such terminal')
+    await open(VIEWS.idle, { 'share.start': () => start() })
+    await panel.press(button('Share'))
+    assert.deepEqual(callouts(), [
+      ['danger', undefined, 'Orca cannot read this terminal: no such terminal'],
+    ])
+    assert.ok(shows('Share a terminal'))
+
+    const second = pending()
+    start = second.answer
+    const pressing = panel.press(button('Share'))
+    await untilDrawn()
+    assert.deepEqual(callouts(), [])
+    second.resolve(VIEWS.starting)
+    await pressing
+    assert.ok(button('Cancel'))
+  })
+
+  test('in flight turns every control off, and a second press sends nothing', async () => {
+    const stop = pending()
+    await open(VIEWS.guests, { 'share.stop': stop.answer, 'guest.approve': VIEWS.live })
+    const pressing = Promise.all([
+      panel.press(button('Stop sharing')),
+      panel.press(button('Approve')),
+    ])
+    await untilDrawn()
+    const states = panel.findAll({ type: 'Button' }).map(({ disabled }) => disabled)
+    assert.equal(states.length, 6)
+    assert.ok(states.every(Boolean))
+    assert.deepEqual(sent(), [['share.stop']])
+
+    stop.resolve(VIEWS.idle)
+    await pressing
+    assert.deepEqual(sent(), [['share.stop']])
+    assert.equal(button('Share').disabled, false)
+  })
+})
+
+test('a view that the worker posts replaces the one on the screen', async () => {
+  await open(VIEWS.idle)
+  await panel.post('share.changed', VIEWS.live)
+  assert.equal(panel.valueOf({ type: 'Input' }), LINK)
+  await panel.post('share.changed', VIEWS.stopping)
+  assert.equal(panel.find({ type: 'Input' }), null)
+  await panel.post('share.changed', VIEWS.ended)
+  assert.ok(shows('Share a terminal'))
+})

@@ -1,6 +1,7 @@
 // @ts-check
 import { readFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { createClipboard } from './clipboard.mjs'
 import { createCloudflaredBinary } from './cloudflared-binary.mjs'
 import { createCloudflaredTunnel } from './cloudflared-tunnel.mjs'
 import { createShareServer, guestIo } from './server.mjs'
@@ -15,8 +16,9 @@ import { createLocalTunnel, TunnelError } from './tunnel.mjs'
 /** @typedef {import('./tunnel.mjs').Tunnel} Tunnel */
 
 /**
- * What a panel gets. `tunnel` says whether a public link is possible yet.
- * @typedef {HostView & { tunnel: BinaryState }} PluginView
+ * What a panel gets. `tunnel` says whether a public link is possible yet, and `installError` why
+ * the last install of cloudflared failed.
+ * @typedef {HostView & { tunnel: BinaryState, installError: string | null }} PluginView
  */
 
 /**
@@ -231,6 +233,7 @@ function createJoinNotifier(orca, timers) {
  * @param {any} orca Orca's worker API.
  * @param {object} [options]
  * @param {CloudflaredBinary} [options.binary]
+ * @param {import('./clipboard.mjs').Clipboard} [options.clipboard]
  * @param {import('./edge.mjs').Edge} [options.edge]
  * @param {Record<string, TunnelKind>} [options.tunnels]
  * @param {import('./ws.mjs').Timers} [options.timers]
@@ -240,6 +243,7 @@ export function createPlugin(
   {
     timers = globalThis,
     binary = createCloudflaredBinary({ log: (message) => orca.log(message), timers }),
+    clipboard = createClipboard(),
     edge,
     tunnels = TUNNELS,
   } = {},
@@ -259,13 +263,20 @@ export function createPlugin(
    * @param {HostView} view
    * @returns {PluginView}
    */
-  const withTunnel = (view) => ({ ...view, tunnel: binary.state })
+  const withTunnel = (view) => ({
+    ...view,
+    tunnel: binary.state,
+    installError: binary.installError,
+  })
 
   /** @param {HostView} view */
   const post = (view) => orca.panels.post('share.changed', withTunnel(view))
 
-  binary.onChange(() => post(share.view))
-  const firstCheck = binary.check()
+  /** Its result is posted even when nothing changed, to correct a panel that outlived a worker. */
+  const firstCheck = binary.check().then(() => {
+    post(share.view)
+    binary.onChange(() => post(share.view))
+  })
 
   /** What every panel request returns. */
   async function currentView() {
@@ -380,8 +391,30 @@ export function createPlugin(
     await stop('stopped')
     return currentView()
   })
+  /**
+   * Answers with cloudflared in state `installing`. The outcome follows in `share.changed`: `ready`,
+   * or `missing` with `installError`.
+   */
   orca.panels.handle('tunnel.install', async () => {
-    await binary.install()
+    await firstCheck
+    if (binary.state.state === 'unsupported') {
+      throw codedError('tunnel_unsupported', NOT_READY.unsupported)
+    }
+    binary.install().catch(() => {}) // `installError` has the reason.
+    return currentView()
+  })
+  orca.panels.handle('share.copyLink', async () => {
+    const { link } = share.view
+    if (!link) throw codedError('conflict', 'There is no link to copy.')
+    try {
+      await clipboard.copy(link)
+    } catch (/** @type {any} */ error) {
+      orca.log(`clipboard: ${error.message}`)
+      throw codedError(
+        'copy_unavailable',
+        'Could not copy the link. Select it and copy it yourself.',
+      )
+    }
     return currentView()
   })
   for (const decision of /** @type {const} */ (['approve', 'deny', 'kick'])) {
