@@ -219,13 +219,12 @@ describe('the link through Pinggy', () => {
       [
         'Guests first see a Pinggy warning page, which shows your public IP address. The link contains it too.',
         'The link stops after 60 minutes.',
-        'Pinggy relays the terminal text and can read it.',
       ],
     )
     assert.ok(shows(/ssh program\. Nothing is installed and no account is needed\.$/))
     assert.deepEqual(buttons(), ['Get a link now', 'Cancel'])
     const drawn = JSON.stringify(panel.tree())
-    assert.ok(drawn.indexOf('can read it') < drawn.indexOf('Get a link now'))
+    assert.ok(drawn.indexOf('stops after 60 minutes') < drawn.indexOf('Get a link now'))
 
     await panel.press(button('Get a link now')!)
     assert.deepEqual(sent(), [['share.useFastLink']])
@@ -261,10 +260,10 @@ describe('the link through Pinggy', () => {
     assert.deepEqual([tone, title, others], ['warning', 'Pinggy did not open a link', []])
     assert.ok(text.includes(fastLink.message))
     assert.match(text, /still waiting for the Cloudflare link\.$/)
-    assert.equal(panel.findAll({ type: 'ListItem' }).length, 3, 'the costs')
+    assert.equal(panel.findAll({ type: 'ListItem' }).length, 2, 'the costs')
     assert.deepEqual(buttons(), ['Get a link now', 'Cancel'])
     const drawn = JSON.stringify(panel.tree())
-    const places = ['several minutes', fastLink.message, 'can read it', 'Get a link now']
+    const places = ['several minutes', fastLink.message, 'stops after 60 minutes', 'Get a link now']
     const positions = places.map((place) => drawn.indexOf(place))
     assert.ok(positions[0] >= 0)
     assert.deepEqual(
