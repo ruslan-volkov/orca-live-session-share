@@ -648,6 +648,136 @@ describe('a suggestion', () => {
     })
   })
 
+  describe('that waits', () => {
+    test('is in the status bar item, as waiting guests are', async (t) => {
+      const { orca, link } = await liveShare(t)
+      const shows = (text: string) =>
+        hostView(orca, () => orca.statusBar.at(-1)?.text === text).then(
+          () => orca.statusBar.at(-1)!,
+        )
+      const ana = await watch(orca, link, 1, 'Ana')
+      const bo = await watch(orca, link, 2, 'Bo')
+      const fromAna = await send(orca, ana, 'run the tests', 1)
+      assert.deepEqual(await shows('Sharing: 2 guests, 1 suggestion'), {
+        id: 'share',
+        text: 'Sharing: 2 guests, 1 suggestion',
+        tone: 'warning',
+        tooltip: 'Sharing "Fix the bug". 1 suggestion waiting to be read.',
+      })
+      assert.equal(
+        await orca.command('share.status'),
+        `Sharing: 2 guests, 1 suggestion. Sharing "Fix the bug". 1 suggestion waiting to be read. ${link}`,
+      )
+
+      await send(orca, bo, 'run the linter', 2)
+      await openGuest(link, { id: guestId(3), name: 'Cy' })
+      const both = await shows('Sharing: 2 guests, 1 waiting, 2 suggestions')
+      assert.equal(both.tone, 'warning')
+      assert.equal(
+        both.tooltip,
+        'Sharing "Fix the bug". 1 guest waiting for approval. 2 suggestions waiting to be read.',
+      )
+
+      await orca.request('suggestion.copy', { id: fromAna.id })
+      await shows('Sharing: 2 guests, 1 waiting, 1 suggestion')
+      await orca.request('guest.kick', { id: guestId(2) })
+      await orca.request('guest.deny', { id: guestId(3) })
+      assert.equal((await shows('Sharing: 1 guest')).tone, 'success')
+    })
+
+    describe('is announced with a notification', () => {
+      /** Three guests who watch. The host has seen the notifications of their requests. */
+      async function setUp(t: TestContext) {
+        const scene = await liveShare(t)
+        const guests: Guest[] = []
+        for (const [n, name] of ['Ana', 'Bo', 'Cy'].entries()) {
+          guests.push(await watch(scene.orca, scene.link, n + 1, name))
+        }
+        scene.orca.notifications.length = 0
+        return { ...scene, guests }
+      }
+
+      test('at once, that names the guest and leaves the text in the panel', async (t) => {
+        const { orca, guests } = await setUp(t)
+        await send(orca, guests[1], 'run the tests', 2)
+        assert.deepEqual(orca.notifications, [
+          { title: 'A guest suggests a prompt', body: 'Bo suggests a prompt for "Fix the bug".' },
+        ])
+      })
+
+      test('then one for all that came in the next 30 s', async (t) => {
+        const { orca, guests, timers } = await setUp(t)
+        await send(orca, guests[0], 'run the tests', 1)
+        const expected = ['Ana suggests a prompt for "Fix the bug".']
+        await send(orca, guests[1], 'run the linter', 2)
+        await send(orca, guests[2], 'run the build', 3)
+        await timers.advance(29_999)
+        assert.deepEqual(
+          orca.notifications.map(({ body }) => body),
+          expected,
+        )
+        await timers.advance(1)
+        expected.push('Ana and 2 others suggest prompts for "Fix the bug".')
+        assert.deepEqual(
+          orca.notifications.map(({ body }) => body),
+          expected,
+        )
+        await timers.advance(60_000)
+        assert.equal(orca.notifications.length, 2)
+      })
+
+      test('at most every 30 s for a guest who sends the next after each copy', async (t) => {
+        const { orca, guests, timers } = await setUp(t)
+        for (let round = 0; round < 12; round++) {
+          const { id } = await send(orca, guests[0], `prompt ${round}`)
+          await orca.request('suggestion.copy', { id })
+          assert.deepEqual(await guests[0].next(), told('copied'))
+          await timers.advance(5_000)
+        }
+        assert.equal(orca.notifications.length, 2)
+      })
+
+      test('and no more once the host has copied or dismissed it', async (t) => {
+        const { orca, guests, timers } = await setUp(t)
+        const first = await send(orca, guests[0], 'run the tests', 1)
+        const second = await send(orca, guests[1], 'run the linter', 2)
+        await orca.request('suggestion.copy', { id: first.id })
+        await orca.request('suggestion.dismiss', { id: second.id })
+        await timers.advance(40_000)
+        assert.equal(orca.notifications.length, 1)
+      })
+
+      test('at once, also while a request to join is held back', async (t) => {
+        const { orca, link, guests, timers } = await setUp(t)
+        const titles = () => orca.notifications.map(({ title }) => title)
+        await openGuest(link, { id: guestId(4), name: 'Di' })
+        await hostView(orca, (view) => view.guests.length === 4)
+        assert.deepEqual(titles(), [])
+        await send(orca, guests[0], 'run the tests', 1)
+        assert.deepEqual(titles(), ['A guest suggests a prompt'])
+        await timers.advance(30_000)
+        assert.deepEqual(titles(), ['A guest suggests a prompt', 'A guest asks to join'])
+      })
+    })
+
+    test('with its text in the panel only: no log, notification or status says it', async (t) => {
+      const clipboard = { copy: () => Promise.reject(new Error('pbcopy ended with 1')) }
+      const { orca, link } = await liveShare(t, { clipboard })
+      const guest = await watch(orca, link)
+      const first = await send(orca, guest, 'the secret plan')
+      await assert.rejects(orca.request('suggestion.copy', { id: first.id }))
+      await orca.request('suggestion.dismiss', { id: first.id })
+      assert.deepEqual(await guest.next(), told('dismissed'))
+      await send(orca, guest, 'the secret plan')
+      await orca.request('guest.kick', { id: guestId(1) })
+      const status = await orca.command('share.status')
+      await orca.request('share.stop')
+      const said = JSON.stringify([orca.logs, orca.notifications, orca.statusBar, status])
+      assert.ok(orca.logs.length > 0 && orca.notifications.length > 1)
+      assert.ok(!said.includes('secret'))
+    })
+  })
+
   test('needs an id that is a string', async (t) => {
     const { orca } = await liveShare(t)
     for (const name of ['suggestion.copy', 'suggestion.dismiss'] as const) {
