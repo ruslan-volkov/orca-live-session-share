@@ -20,7 +20,7 @@
   },
   "overrides": [
     {
-      "includes": ["test/**", "test-support/**"],
+      "includes": ["test/**", "test-support/**", "e2e/**"],
       "linter": {
         "rules": {
           // A wrong `!` fails the test that has it.
@@ -33,6 +33,11 @@
           }
         }
       }
+    },
+    {
+      "includes": ["e2e/**"],
+      // Playwright reads a fixture's first parameter as a pattern, so one with no needs is `{}`.
+      "linter": { "rules": { "correctness": { "noEmptyPattern": "off" } } }
     },
     {
       "includes": ["guest/index.html"],

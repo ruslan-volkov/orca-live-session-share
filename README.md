@@ -82,8 +82,9 @@ The share keeps waiting for Cloudflare while Pinggy starts, and the first link t
 - Cloudflare offers these free tunnels for testing, with no uptime guarantee. If `cloudflared` loses its connection but keeps running, the panel still says **Live**.
 - If Pinggy changes its server key, **Get a link now** fails until the plugin is updated.
 - On Linux, **Copy link** needs `wl-copy`, `xclip`, or `xsel`. Without one, select the link and copy it yourself.
-- The guest page was tested in Chrome on macOS and in an Orca browser tab. An iPhone joined and stayed connected, which was checked from the host's side only.
-- Not tested: Safari and Firefox on a computer, Android, a network that has only IPv6, and a share on a computer that goes to sleep.
+- The guest page was tested by hand in Chrome on macOS and in an Orca browser tab. An iPhone joined and stayed connected, which was checked from the host's side only.
+- Automated tests run the guest page in the Chromium, Firefox, and WebKit builds that Playwright ships, with a link on the same computer. WebKit is the engine of Safari, not Safari itself.
+- Not tested: Safari itself on a computer, Firefox with a public link, Android, a network that has only IPv6, and a share on a computer that goes to sleep.
 
 ## Development
 
@@ -99,13 +100,22 @@ Orca removes the types when it loads a file and does not check them. To check th
 
 ```sh
 orca plugin types .      # writes Orca's typings to .orca/types
-npm install              # installs TypeScript, Biome, and the Node.js typings
+npm install              # installs TypeScript, Biome, the Node.js typings, and Playwright
 npm run typecheck
 ```
 
 To check the format and the lint rules with [Biome](https://biomejs.dev), run `npm run lint`. To correct the format, run `npm run format`.
 
 Orca draws the panel in a sandboxed frame that has no Node.js, but `orca plugin check` and `orca plugin test` run it in Node.js. To check that `src/panel.tsx` loads no worker code, run `npm run check:deps`.
+
+To test the guest page in Chromium, Firefox, and WebKit, run:
+
+```sh
+npx playwright install   # downloads the three browsers, once per Playwright version
+npm run test:e2e
+```
+
+These tests run the plugin's worker on a fake Orca, so they need neither Orca nor a tunnel. They are in `e2e`, and `orca plugin test .` does not run them.
 
 `orca plugin inspect .` refuses a folder that has `node_modules` in it, so move that folder away before you run it. Orca skips `node_modules` when it loads a development folder.
 
