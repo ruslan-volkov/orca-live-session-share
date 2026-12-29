@@ -91,10 +91,11 @@ const GUEST_TRANSITIONS = {
 }
 
 /**
- * Control characters, line separators and bidirectional overrides, any of which would let a name
- * disguise the approval prompt the host reads.
+ * Control characters, line separators and format characters such as bidirectional overrides, any
+ * of which would let a name disguise the approval prompt the host reads. Format characters and
+ * blank fillers are invisible too, so a name made only of them would show as empty.
  */
-const UNSAFE_IN_NAME = /[\p{Cc}\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu
+const UNSAFE_IN_NAME = /[\p{Cc}\p{Cf}\u2028\u2029\u115f\u1160\u2800\u3164\uffa0]/gu
 
 /** @param {unknown} name */
 function cleanName(name) {
