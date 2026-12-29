@@ -56,6 +56,7 @@ async function failureOf(scene, starting) {
   await scene.gone()
   assert.deepEqual(scene.exits, [])
   assert.doesNotMatch(error.message, HOST_IDENTITY)
+  assert.doesNotMatch(error.message, /share again/i, 'the share may still be starting')
   return error
 }
 
@@ -169,7 +170,7 @@ describe('a start that fails says why and leaves no ssh', () => {
       const tunnel = createPinggyTunnel({ ssh, edge: fakeEdge(), log: () => {} })
       await assert.rejects(tunnel.start(ORIGIN), {
         code: 'tunnel-missing',
-        message: /\/usr\/bin\/ssh.*Share again to get a link from Cloudflare\.$/,
+        message: /\/usr\/bin\/ssh\), which cannot be used here\.$/,
       })
     }
     assert.equal(isUsable(program.ssh), true)
@@ -189,7 +190,7 @@ describe('a start that fails says why and leaves no ssh', () => {
     const scene = await setUp(t, { stdout: '', stderr: OUTPUT.refused, then: 'exit 255' })
     const { code, message } = await failureOf(scene, scene.tunnel.start(ORIGIN))
     assert.equal(code, 'tunnel-exited')
-    assert.match(message, /Pinggy ended before the link was ready.*share again\.$/)
+    assert.match(message, /Pinggy ended before the link was ready.*Check your internet connection\.$/)
     assert.match(scene.logs.at(-1), /port 443: Connection refused/)
   })
 
@@ -205,7 +206,7 @@ describe('a start that fails says why and leaves no ssh', () => {
       await scene.timers.advance(1)
       const { code, message } = await failureOf(scene, starting)
       assert.equal(code, 'tunnel-timeout')
-      assert.match(message, /^Pinggy did not open a link within 30 seconds.*share again\.$/)
+      assert.match(message, /^Pinggy did not open a link within 30 seconds.*internet connection\.$/)
     })
   }
 

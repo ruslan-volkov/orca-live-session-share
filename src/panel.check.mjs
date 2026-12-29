@@ -26,6 +26,7 @@ export default defineCheck({
   starting: scenario(VIEWS.starting),
   startingSlowly: scenario(VIEWS.startingSlowly),
   startingFast: scenario(VIEWS.startingFast),
+  startingAfterFastFailed: scenario(VIEWS.startingAfterFastFailed),
   live: scenario(VIEWS.live),
   liveFast: scenario(VIEWS.liveFast),
   liveWithGuests: scenario(VIEWS.guests),

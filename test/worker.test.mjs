@@ -39,11 +39,13 @@ function fakeTunnel() {
   const tunnel = {
     ...started,
     asked: asked.promise,
+    starts: 0,
     stops: 0,
     down: Promise.resolve(),
     exit: () => {},
     api: {
       start: ({ port }) => {
+        tunnel.starts++
         asked.resolve(port)
         return started.promise
       },
@@ -680,42 +682,63 @@ describe('the fast link', () => {
   const { tunnel: _local, ...PUBLIC_START } = START
   const useFastLink = (orca) => orca.request('share.useFastLink')
   const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+  const isLive = ({ phase }) => phase === 'live'
+  const isIdle = ({ phase }) => phase === 'idle'
 
-  /** A share that waits for its link, with tunnels the test controls. No ssh is ever run. */
+  const ADDRESSES = { cloudflared: 'http://slow.example', pinggy: 'https://fast.example' }
+  const comeUp = (scene, name) => scene[name].resolve({ publicUrl: ADDRESSES[name] })
+  const TIMEOUT = new TunnelError('tunnel-timeout', 'Pinggy did not open a link.')
+  const DOWN = new TunnelError('tunnel-exited', 'The program stopped.')
+
+  /**
+   * A share that waits for its link, with tunnels the test controls. No ssh is ever run. The first
+   * press of the button opens `pinggy`, and the second one `retry`.
+   */
   async function waiting(t, { ssh = { path: process.execPath, knownHosts: '/keys' }, ...start } = {}) {
     const orca = fakeOrca()
     const timers = manualTimers()
-    const [cloudflared, pinggy, local] = [fakeTunnel(), fakeTunnel(), fakeTunnel()]
-    const byName = { cloudflared, pinggy, local }
-    const tunnels = Object.fromEntries(
-      Object.entries(byName).map(([name, tunnel]) => [name, tunnelKind(() => tunnel.api)]),
-    )
+    const [cloudflared, pinggy, retry, local] = Array.from({ length: 4 }, fakeTunnel)
+    const presses = [pinggy, retry]
+    const tunnels = {
+      cloudflared: tunnelKind(() => cloudflared.api),
+      pinggy: tunnelKind(() => presses.shift().api),
+      local: tunnelKind(() => local.api),
+    }
     const plugin = loadPlugin(orca, { timers, ssh, tunnels })
     t.after(() => plugin.stop('stopped'))
-    const scene = { orca, timers, ...byName }
+    const scene = { orca, timers, cloudflared, pinggy, retry, local }
     scene.start = async () => {
       const view = await orca.request('share.start', { ...PUBLIC_START, ...start })
-      return { view, port: await byName[start.tunnel ?? 'cloudflared'].asked }
+      return { answer: view, port: await scene[start.tunnel ?? 'cloudflared'].asked }
     }
     Object.assign(scene, await scene.start())
     scene.view = () => orca.request('share.view')
     return scene
   }
 
+  /** A share that waits for both tunnels. */
+  async function racing(t) {
+    const scene = await waiting(t)
+    await useFastLink(scene.orca)
+    await scene.pinggy.asked
+    return scene
+  }
+
   describe('is offered', () => {
     test('once Cloudflare took 15 s, with a post, and until there is a link', async (t) => {
-      const { orca, timers, view, cloudflared } = await waiting(t)
+      const scene = await waiting(t)
+      const { orca, timers, view } = scene
       await timers.advance(14_999)
-      assert.equal((await view()).fastLinkOffered, false)
+      assert.deepEqual((await view()).fastLink, { state: 'none' })
       const { length } = orca.posts
       await timers.advance(1)
       assert.equal(orca.posts.length, length + 1)
       assert.deepEqual(orca.posts.at(-1), { event: 'share.changed', payload: await view() })
-      assert.equal(orca.posts.at(-1).payload.fastLinkOffered, true)
+      assert.deepEqual(orca.posts.at(-1).payload.fastLink, { state: 'offered' })
 
-      cloudflared.resolve({ publicUrl: 'http://slow.example' })
-      const live = await hostView(orca, ({ phase }) => phase === 'live')
-      assert.equal(live.fastLinkOffered, false)
+      comeUp(scene, 'cloudflared')
+      const live = await hostView(orca, isLive)
+      assert.deepEqual(live.fastLink, { state: 'none' })
       assert.equal(live.via, 'cloudflared')
     })
 
@@ -725,77 +748,259 @@ describe('the fast link', () => {
       await orca.request('share.stop')
       await start()
       await timers.advance(14_999)
-      assert.equal((await view()).fastLinkOffered, false)
+      assert.deepEqual((await view()).fastLink, { state: 'none' })
       await timers.advance(1)
-      assert.equal((await view()).fastLinkOffered, true)
+      assert.deepEqual((await view()).fastLink, { state: 'offered' })
     })
 
-    for (const [title, options] of [
-      ['to a share that already uses Pinggy', { tunnel: 'pinggy' }],
-      ['to a share on this computer', { tunnel: 'local' }],
-      ['without ssh', { ssh: { path: '/nonexistent/ssh', knownHosts: '/keys' } }],
+    for (const [title, options, state] of [
+      ['to a share that already uses Pinggy', { tunnel: 'pinggy' }, 'opening'],
+      ['to a share on this computer', { tunnel: 'local' }, 'none'],
+      ['without ssh', { ssh: { path: '/nonexistent/ssh', knownHosts: '/keys' } }, 'none'],
     ]) {
       test(`never ${title}`, async (t) => {
-        const { orca, timers, view } = await waiting(t, options)
+        const { orca, timers, view, answer } = await waiting(t, options)
+        assert.deepEqual(answer.fastLink, { state })
         const { length } = orca.posts
         await timers.advance(60_000)
-        assert.equal((await view()).fastLinkOffered, false)
+        assert.deepEqual(await view(), answer)
         assert.equal(orca.posts.length, length)
       })
     }
 
     test('never to a share that is live before', async (t) => {
-      const { orca, timers, view, cloudflared } = await waiting(t)
-      cloudflared.resolve({ publicUrl: 'http://quick.example' })
-      await hostView(orca, ({ phase }) => phase === 'live')
+      const scene = await waiting(t)
+      const { orca, timers, view } = scene
+      comeUp(scene, 'cloudflared')
+      await hostView(orca, isLive)
       const { length } = orca.posts
       await timers.advance(60_000)
-      assert.equal((await view()).fastLinkOffered, false)
+      assert.deepEqual((await view()).fastLink, { state: 'none' })
       assert.equal(orca.posts.length, length)
+    })
+
+    test('never in place of an attempt that the host made before', async (t) => {
+      const { orca, timers, view, pinggy, retry } = await racing(t)
+      pinggy.reject(TIMEOUT)
+      const failed = await hostView(orca, ({ fastLink }) => fastLink.state === 'failed')
+      await timers.advance(15_000)
+      assert.deepEqual(await view(), failed)
+
+      await orca.request('share.stop')
+      await orca.request('share.start', PUBLIC_START)
+      const opening = await useFastLink(orca)
+      await retry.asked
+      await timers.advance(15_000)
+      assert.deepEqual(await view(), opening)
     })
   })
 
-  test('replaces the tunnel, and keeps the server and its token', async (t) => {
-    const { orca, timers, port, cloudflared, pinggy } = await waiting(t)
-    await timers.advance(15_000)
+  test('opens on the same port, next to the tunnel that is slow', async (t) => {
+    const { orca, view, port, cloudflared, pinggy } = await waiting(t)
     const answer = await useFastLink(orca)
     assert.equal(answer.phase, 'starting')
-    assert.equal(answer.via, 'pinggy')
-    assert.equal(answer.fastLinkOffered, false)
-    assert.equal(cloudflared.stops, 1)
+    assert.equal(answer.via, null)
+    assert.deepEqual(answer.fastLink, { state: 'opening' })
+    assert.deepEqual(orca.posts.at(-1), { event: 'share.changed', payload: answer })
     assert.equal(await pinggy.asked, port)
+    await settle()
+    assert.equal(cloudflared.stops, 0)
+    assert.deepEqual(await view(), answer)
+  })
 
-    pinggy.resolve({ publicUrl: 'https://fast.example' })
-    const { link } = await hostView(orca, ({ phase }) => phase === 'live')
-    const { origin, search } = new URL(link)
-    assert.equal(origin, 'https://fast.example')
-    assert.equal((await fetch(`http://127.0.0.1:${port}/${search}`)).status, 200)
+  test('is in every view, from the offer to the end of the share', async (t) => {
+    const scene = await waiting(t)
+    const { orca, timers } = scene
+    await timers.advance(15_000)
+    await useFastLink(orca)
+    comeUp(scene, 'pinggy')
+    await hostView(orca, isLive)
     await orca.request('share.stop')
     assert.deepEqual(
-      orca.posts.map(({ payload }) => [payload.phase, payload.via, payload.fastLinkOffered]),
+      orca.posts.map(({ payload }) => [payload.phase, payload.via, payload.fastLink.state]),
       [
-        ['idle', null, false],
-        ['starting', 'cloudflared', false],
-        ['starting', 'cloudflared', true],
-        ['starting', 'pinggy', false],
-        ['live', 'pinggy', false],
-        ['stopping', 'pinggy', false],
-        ['idle', null, false],
+        ['idle', null, 'none'],
+        ['starting', null, 'none'],
+        ['starting', null, 'offered'],
+        ['starting', null, 'opening'],
+        ['live', 'pinggy', 'none'],
+        ['stopping', 'pinggy', 'none'],
+        ['idle', null, 'none'],
       ],
     )
   })
 
-  test('can be asked for before it is offered', async (t) => {
-    const { orca, pinggy } = await waiting(t)
-    assert.equal((await useFastLink(orca)).via, 'pinggy')
-    await pinggy.asked
+  for (const [first, second] of [
+    ['pinggy', 'cloudflared'],
+    ['cloudflared', 'pinggy'],
+  ]) {
+    describe(`when ${first} comes up before ${second}`, () => {
+      async function won(t) {
+        const scene = await racing(t)
+        comeUp(scene, first)
+        return { ...scene, live: await hostView(scene.orca, isLive) }
+      }
+
+      test('it carries the share, on the same server, and the other one is stopped', async (t) => {
+        const scene = await won(t)
+        const { live, port } = scene
+        assert.equal(live.via, first)
+        assert.deepEqual(live.fastLink, { state: 'none' })
+        const { origin, search } = new URL(live.link)
+        assert.equal(origin, ADDRESSES[first])
+        assert.equal((await fetch(`http://127.0.0.1:${port}/${search}`)).status, 200)
+        assert.equal(scene[first].stops, 0)
+        assert.equal(scene[second].stops, 1)
+      })
+
+      for (const [title, act] of [
+        ['comes up', (scene) => comeUp(scene, second)],
+        ['fails', (scene) => scene[second].reject(DOWN)],
+        ['exits', (scene) => scene[second].exit(DOWN)],
+      ]) {
+        test(`the other one changes nothing when it ${title} later`, async (t) => {
+          const scene = await won(t)
+          const { orca, view, live } = scene
+          const { length } = orca.posts
+          act(scene)
+          await settle()
+          assert.deepEqual(await view(), live)
+          assert.equal(orca.posts.length, length)
+        })
+      }
+
+      test('its exit ends the share', async (t) => {
+        const scene = await won(t)
+        scene[first].exit(DOWN)
+        const { lastError, via } = await hostView(scene.orca, isIdle)
+        assert.deepEqual(lastError, { code: DOWN.code, message: DOWN.message })
+        assert.equal(via, null)
+      })
+
+      test('a stop still waits for the other one to be down', async (t) => {
+        const scene = await racing(t)
+        const down = Promise.withResolvers()
+        scene[second].down = down.promise
+        comeUp(scene, first)
+        await hostView(scene.orca, isLive)
+        const stopping = scene.orca.request('share.stop')
+        await until(() => scene[first].stops > 0, 'the stop')
+        await settle()
+        assert.equal((await scene.view()).phase, 'stopping')
+        down.resolve()
+        assert.equal((await stopping).phase, 'idle')
+      })
+    })
+  }
+
+  describe('that fails', () => {
+    const hasFailed = ({ fastLink }) => fastLink.state === 'failed'
+
+    test('leaves the share waiting for Cloudflare, and the host is told why', async (t) => {
+      const scene = await racing(t)
+      const { orca, view, cloudflared, pinggy } = scene
+      const { length } = orca.posts
+      pinggy.reject(TIMEOUT)
+      const failed = await hostView(orca, hasFailed)
+      assert.equal(failed.phase, 'starting')
+      assert.equal(failed.lastError, null)
+      assert.equal(failed.via, null)
+      assert.deepEqual(failed.fastLink, { state: 'failed', message: TIMEOUT.message })
+      assert.deepEqual(orca.posts.slice(length), [{ event: 'share.changed', payload: failed }])
+      await settle()
+      assert.deepEqual(await view(), failed)
+      assert.equal(cloudflared.stops, 0)
+
+      comeUp(scene, 'cloudflared')
+      const live = await hostView(orca, isLive)
+      assert.equal(new URL(live.link).origin, ADDRESSES.cloudflared)
+      assert.equal(live.via, 'cloudflared')
+      assert.deepEqual(live.fastLink, { state: 'none' })
+    })
+
+    test('can be tried again, and can fail again', async (t) => {
+      const { orca, port, cloudflared, pinggy, retry } = await racing(t)
+      pinggy.reject(TIMEOUT)
+      await hostView(orca, hasFailed)
+      const answer = await useFastLink(orca)
+      assert.equal(answer.phase, 'starting')
+      assert.deepEqual(answer.fastLink, { state: 'opening' })
+      assert.deepEqual(orca.posts.at(-1).payload, answer)
+      assert.equal(await retry.asked, port)
+
+      retry.reject(DOWN)
+      const { phase, fastLink } = await hostView(orca, hasFailed)
+      assert.equal(phase, 'starting')
+      assert.deepEqual(fastLink, { state: 'failed', message: DOWN.message })
+      assert.equal(cloudflared.stops, 0)
+    })
+
+    test('can carry the share at the second try', async (t) => {
+      const { orca, pinggy, retry, cloudflared } = await racing(t)
+      pinggy.reject(TIMEOUT)
+      await hostView(orca, hasFailed)
+      await useFastLink(orca)
+      retry.resolve({ publicUrl: 'https://second.example' })
+      const { link, via } = await hostView(orca, isLive)
+      assert.equal(new URL(link).origin, 'https://second.example')
+      assert.equal(via, 'pinggy')
+      assert.equal(cloudflared.stops, 1)
+    })
+
+    test('ends a share that asked for nothing else', async (t) => {
+      const { orca, pinggy } = await waiting(t, { tunnel: 'pinggy' })
+      pinggy.reject(TIMEOUT)
+      const { lastError, fastLink } = await hostView(orca, isIdle)
+      assert.deepEqual(lastError, { code: TIMEOUT.code, message: TIMEOUT.message })
+      assert.deepEqual(fastLink, { state: 'none' })
+      assert.equal(pinggy.stops, 1)
+    })
   })
+
+  test('goes on when Cloudflare fails, and nothing is shown', async (t) => {
+    const scene = await racing(t)
+    const { orca, view, cloudflared, pinggy } = scene
+    const before = await view()
+    const { length } = orca.posts
+    cloudflared.reject(DOWN)
+    await settle()
+    assert.deepEqual(await view(), before)
+    assert.equal(orca.posts.length, length)
+    assert.equal(pinggy.stops, 0)
+
+    comeUp(scene, 'pinggy')
+    const { link, via } = await hostView(orca, isLive)
+    assert.equal(new URL(link).origin, ADDRESSES.pinggy)
+    assert.equal(via, 'pinggy')
+  })
+
+  for (const [first, last] of [
+    ['cloudflared', 'pinggy'],
+    ['pinggy', 'cloudflared'],
+  ]) {
+    test(`a share ends with the error of ${last} when that fails after ${first}`, async (t) => {
+      const scene = await racing(t)
+      const { orca, view } = scene
+      scene[first].reject(new TunnelError('tunnel-timeout', `${first} failed.`))
+      await settle()
+      assert.equal((await view()).phase, 'starting')
+      scene[last].reject(new TunnelError('tunnel-exited', `${last} failed.`))
+      const { lastError, via, fastLink } = await hostView(orca, isIdle)
+      assert.deepEqual(lastError, { code: 'tunnel-exited', message: `${last} failed.` })
+      assert.equal(via, null)
+      assert.deepEqual(fastLink, { state: 'none' })
+      assert.ok(scene.cloudflared.stops > 0 && scene.pinggy.stops > 0)
+    })
+  }
 
   describe('is refused, and changes nothing,', () => {
     const refused = async (scene, message) => {
       const before = await scene.view()
+      const { length } = scene.orca.posts
       await assert.rejects(useFastLink(scene.orca), { code: 'conflict', message })
+      await settle()
       assert.deepEqual(await scene.view(), before)
+      assert.equal(scene.orca.posts.length, length)
     }
 
     test('without a share, and while one stops', async (t) => {
@@ -807,103 +1012,81 @@ describe('the fast link', () => {
       down.resolve()
       await stopping
       await refused(scene, 'No share is waiting for its link.')
-      assert.equal(scene.pinggy.stops, 0)
+      assert.equal(scene.pinggy.starts, 0)
     })
 
     test('once there is a link', async (t) => {
       const scene = await waiting(t)
-      scene.cloudflared.resolve({ publicUrl: 'http://slow.example' })
-      await hostView(scene.orca, ({ phase }) => phase === 'live')
+      comeUp(scene, 'cloudflared')
+      await hostView(scene.orca, isLive)
       await refused(scene, 'No share is waiting for its link.')
       assert.equal(scene.cloudflared.stops, 0)
+      assert.equal(scene.pinggy.starts, 0)
     })
 
-    test('when Pinggy is already in use', async (t) => {
-      const scene = await waiting(t)
-      await useFastLink(scene.orca)
+    test('while Pinggy is opening the link', async (t) => {
+      const scene = await racing(t)
       await refused(scene, 'Pinggy is already opening the link.')
       assert.equal(scene.pinggy.stops, 0)
+      assert.equal(scene.retry.starts, 0)
+    })
+
+    test('while a share that was started with Pinggy is starting', async (t) => {
+      const scene = await waiting(t, { tunnel: 'pinggy' })
+      await refused(scene, 'Pinggy is already opening the link.')
+      assert.equal(scene.pinggy.stops, 0)
+      assert.equal(scene.retry.starts, 0)
     })
 
     test('without ssh', async (t) => {
       const scene = await waiting(t, { ssh: { path: '/nonexistent/ssh', knownHosts: '/keys' } })
       await refused(scene, /\/usr\/bin\/ssh.*Keep waiting for the Cloudflare link\.$/)
       assert.equal(scene.cloudflared.stops, 0)
+      assert.equal(scene.pinggy.starts, 0)
     })
   })
 
-  const DOWN = new TunnelError('tunnel-exited', 'cloudflared stopped.')
-  for (const [title, act] of [
-    ['comes up late', (tunnel) => tunnel.resolve({ publicUrl: 'http://slow.example' })],
-    ['fails late', (tunnel) => tunnel.reject(DOWN)],
-    ['exits late', (tunnel) => tunnel.exit(DOWN)],
-  ]) {
-    test(`a replaced tunnel that ${title} changes nothing`, async (t) => {
-      const { orca, view, cloudflared, pinggy } = await waiting(t)
-      const starting = await useFastLink(orca)
-      const { length } = orca.posts
-      act(cloudflared)
-      await settle()
-      assert.deepEqual(await view(), starting)
-
-      pinggy.resolve({ publicUrl: 'https://fast.example' })
-      const live = await hostView(orca, ({ phase }) => phase === 'live')
-      assert.match(live.link, /^https:\/\/fast\.example\//)
-      cloudflared.exit(DOWN)
-      await settle()
-      assert.deepEqual(await view(), live)
-      assert.equal(orca.posts.length, length + 1)
-    })
-  }
-
-  for (const last of ['cloudflared', 'pinggy']) {
-    test(`a stop during the switch waits for both tunnels, ${last} being the last one`, async (t) => {
-      const scene = await waiting(t)
-      const { orca, view, cloudflared, pinggy } = scene
-      const gates = { cloudflared: Promise.withResolvers(), pinggy: Promise.withResolvers() }
-      cloudflared.down = gates.cloudflared.promise
-      pinggy.down = gates.pinggy.promise
+  for (const last of ['cloudflared', 'pinggy', 'retry']) {
+    test(`a stop waits for every tunnel that was started, ${last} being the last one`, async (t) => {
+      const scene = await racing(t)
+      const { orca, view } = scene
+      scene.pinggy.reject(TIMEOUT)
+      await hostView(orca, ({ fastLink }) => fastLink.state === 'failed')
       await useFastLink(orca)
+      const gates = ['cloudflared', 'pinggy', 'retry'].map((name) => {
+        const gate = Promise.withResolvers()
+        scene[name].down = gate.promise
+        return { name, ...gate }
+      })
       const stopping = orca.request('share.stop')
-      gates[last === 'pinggy' ? 'cloudflared' : 'pinggy'].resolve()
-      await until(() => pinggy.stops > 0, 'the stop')
+      for (const { name, resolve } of gates) if (name !== last) resolve()
+      await until(() => scene[last].stops > 0, 'the stop')
       await settle()
       assert.equal((await view()).phase, 'stopping')
-      gates[last].resolve()
+      gates.find(({ name }) => name === last).resolve()
       assert.equal((await stopping).phase, 'idle')
     })
   }
 
-  test('a stop in the same turn as the switch never starts Pinggy', async (t) => {
+  test('a stop in the same turn as the press never starts Pinggy', async (t) => {
     const { orca, pinggy } = await waiting(t)
-    let asked = false
-    pinggy.asked.then(() => (asked = true))
-    const switching = useFastLink(orca)
+    const pressing = useFastLink(orca)
     const stopping = orca.request('share.stop')
-    await switching
+    await pressing
     assert.equal((await stopping).phase, 'idle')
-    assert.equal(asked, false)
-  })
-
-  test('that fails ends the share with its message', async (t) => {
-    const { orca, cloudflared, pinggy } = await waiting(t)
-    await useFastLink(orca)
-    pinggy.reject(new TunnelError('tunnel-timeout', 'Pinggy did not open a link.'))
-    const { lastError, via } = await hostView(orca, ({ phase }) => phase === 'idle')
-    assert.deepEqual(lastError, { code: 'tunnel-timeout', message: 'Pinggy did not open a link.' })
-    assert.equal(via, null)
-    assert.ok(cloudflared.stops > 0 && pinggy.stops > 0)
+    assert.equal(pinggy.starts, 0)
   })
 
   describe('with the real tunnels, and fake programs', () => {
-    /** Cloudflare has no DNS record for its link until `publishes`. */
-    async function setUp(t, { publishes = false, ...output } = {}) {
+    /** Cloudflare has no DNS record for its link until `cloudflare.publishes`. */
+    async function setUp(t, output) {
       const cloudflared = await fakeCloudflared(t)
       const program = await fakeSsh(t, output)
+      const cloudflare = { publishes: false }
       const ready = { ...INSTALLED, path: cloudflared.path }
       const edge = {
         resolve: async (hostname) =>
-          hostname === PINGGY_HOSTNAME || publishes
+          hostname === PINGGY_HOSTNAME || cloudflare.publishes
             ? { state: 'found', addresses: ['192.0.2.1'] }
             : { state: 'absent' },
         get: (request) =>
@@ -916,7 +1099,7 @@ describe('the fast link', () => {
         edge,
       })
       t.after(() => plugin.stop('stopped'))
-      return { orca, cloudflared, program }
+      return { orca, cloudflare, cloudflared, program }
     }
 
     /** The country the host sees for a guest who says to be in France. */
@@ -933,7 +1116,7 @@ describe('the fast link', () => {
       await orca.request('share.start', PUBLIC_START)
       await until(cloudflared.wasStarted)
       await useFastLink(orca)
-      const { link, via } = await hostView(orca, ({ phase }) => phase === 'live')
+      const { link, via } = await hostView(orca, isLive)
       assert.equal(via, 'pinggy')
       assert.equal(new URL(link).hostname, PINGGY_HOSTNAME)
       assert.equal(program.origin(), cloudflared.origin())
@@ -961,23 +1144,35 @@ describe('the fast link', () => {
       await until(cloudflared.wasStarted)
       await useFastLink(orca)
       await until(program.wasStarted)
+      assert.equal(cloudflared.isRunning(), true)
+      assert.equal(program.isRunning(), true)
       assert.equal((await orca.request('share.stop')).phase, 'idle')
       assert.equal(cloudflared.isRunning(), false)
       assert.equal(program.isRunning(), false)
     })
 
-    test('a server with another host key ends the share, and the host is told', async (t) => {
-      const { orca, cloudflared } = await setUp(t, {
+    test('a server with another host key leaves the wait for Cloudflare, which goes live', async (t) => {
+      const { orca, cloudflare, cloudflared, program } = await setUp(t, {
         stdout: '',
         stderr: SSH_OUTPUT.wrongKey,
         then: 'exit 255',
       })
       await orca.request('share.start', PUBLIC_START)
+      await until(cloudflared.wasStarted)
       await useFastLink(orca)
-      const { lastError } = await hostView(orca, ({ phase }) => phase === 'idle')
-      assert.equal(lastError.code, 'tunnel-unverified')
-      assert.match(lastError.message, /did not show the key this plugin expects/)
-      assert.ok(!cloudflared.wasStarted() || !cloudflared.isRunning())
+      const { phase, fastLink } = await hostView(orca, (view) => view.fastLink.state === 'failed')
+      assert.equal(phase, 'starting')
+      assert.match(fastLink.message, /did not show the key this plugin expects/)
+      assert.equal(cloudflared.isRunning(), true)
+      assert.equal(program.isRunning(), false)
+
+      cloudflare.publishes = true
+      const { link, via } = await hostView(orca, isLive)
+      assert.equal(via, 'cloudflared')
+      assert.equal(new URL(link).hostname, HOSTNAME)
+      await orca.request('share.stop')
+      assert.equal(cloudflared.isRunning(), false)
+      assert.doesNotMatch(orca.logs.join('\n') + fastLink.message, HOST_IDENTITY)
     })
 
     test('share.start can ask for Pinggy', async (t) => {
@@ -990,7 +1185,8 @@ describe('the fast link', () => {
 
     describe('the country that a request claims', () => {
       test('is shown when Cloudflare relays it', async (t) => {
-        const { orca, cloudflared } = await setUp(t, { publishes: true })
+        const { orca, cloudflare, cloudflared } = await setUp(t)
+        cloudflare.publishes = true
         const { link } = await startShare(orca, PUBLIC_START)
         assert.equal(await countryOf(orca, link, portOf(cloudflared)), 'FR')
       })
@@ -1001,13 +1197,26 @@ describe('the fast link', () => {
         assert.equal(await countryOf(orca, link, new URL(link).port), null)
       })
 
-      test('is not shown when Pinggy replaced Cloudflare', async (t) => {
+      test('is not shown when Pinggy was faster than Cloudflare', async (t) => {
         const { orca, cloudflared, program } = await setUp(t)
         await orca.request('share.start', PUBLIC_START)
         await until(cloudflared.wasStarted)
         await useFastLink(orca)
-        const { link } = await hostView(orca, ({ phase }) => phase === 'live')
+        const { link } = await hostView(orca, isLive)
         assert.equal(await countryOf(orca, link, portOf(program)), null)
+      })
+
+      test('is shown when Cloudflare was faster than Pinggy, whose ssh is gone', async (t) => {
+        const { orca, cloudflare, cloudflared, program } = await setUp(t, { stdout: '' })
+        await orca.request('share.start', PUBLIC_START)
+        await until(cloudflared.wasStarted)
+        await useFastLink(orca)
+        await until(program.wasStarted)
+        cloudflare.publishes = true
+        const { link, via } = await hostView(orca, isLive)
+        assert.equal(via, 'cloudflared')
+        assert.equal(await countryOf(orca, link, portOf(cloudflared)), 'FR')
+        await until(() => !program.isRunning(), 'ssh to be gone')
       })
     })
   })

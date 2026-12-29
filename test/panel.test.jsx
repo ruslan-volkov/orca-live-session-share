@@ -231,6 +231,30 @@ describe('the link through Pinggy', () => {
     assert.deepEqual(sent(), [['share.stop']])
   })
 
+  test('that fails leaves the wait for Cloudflare, and is offered again', async () => {
+    const { fastLink, requestedAt } = VIEWS.startingAfterFastFailed
+    await open(VIEWS.startingAfterFastFailed, { 'share.useFastLink': VIEWS.startingFast })
+    assert.equal(panel.find({ type: 'Spinner' }).label, 'Opening the public link')
+    assert.ok(shows(/a few seconds.*several minutes/))
+    assert.deepEqual(times(), [requestedAt])
+    const [[tone, title, text], ...others] = callouts()
+    assert.deepEqual([tone, title, others], ['warning', 'Pinggy did not open a link', []])
+    assert.ok(text.includes(fastLink.message))
+    assert.match(text, /still waiting for the Cloudflare link\.$/)
+    assert.equal(panel.findAll({ type: 'ListItem' }).length, 3, 'the costs')
+    assert.deepEqual(buttons(), ['Get a link now', 'Cancel'])
+    const drawn = JSON.stringify(panel.tree())
+    const places = ['several minutes', fastLink.message, 'can read it', 'Get a link now']
+    const positions = places.map((place) => drawn.indexOf(place))
+    assert.ok(positions[0] >= 0)
+    assert.deepEqual(positions, positions.toSorted((a, b) => a - b))
+
+    await panel.press(button('Get a link now'))
+    assert.deepEqual(sent(), [['share.useFastLink']])
+    assert.equal(panel.find({ type: 'Spinner' }).label, 'Opening the link through Pinggy')
+    assert.deepEqual(callouts(), [])
+  })
+
   test('says what guests see and at what time it stops', async () => {
     const startedAt = new Date(2026, 11, 29, 14, 25).getTime()
     await open({ ...VIEWS.liveFast, startedAt }, { locale: 'en-GB' })

@@ -20,14 +20,22 @@ import { createLocalTunnel, TunnelError } from './tunnel.mjs'
 /** @typedef {'cloudflared' | 'pinggy' | 'local'} TunnelName */
 
 /**
+ * The Pinggy link of a share that is still starting. `offered`: the default tunnel is slow, so the
+ * host may want one. `opening`: a Pinggy tunnel is starting. `failed`: the last one did not come up,
+ * and the share still waits for another tunnel.
+ * @typedef {{ state: 'none' | 'offered' | 'opening' }
+ *   | { state: 'failed', message: string }} FastLink
+ */
+
+/**
  * What a panel gets. `tunnel` says whether a public link is possible yet, and `installError` why
- * the last install of cloudflared failed. `via` names the tunnel of the current share, and
- * `fastLinkOffered` says that it is slow and that `share.useFastLink` can replace it.
+ * the last install of cloudflared failed. `via` names the tunnel that carries the share, and is null
+ * until there is a link. `fastLink` is `none` unless the phase is `starting`.
  * @typedef {HostView & {
  *   tunnel: BinaryState,
  *   installError: string | null,
  *   via: TunnelName | null,
- *   fastLinkOffered: boolean,
+ *   fastLink: FastLink,
  * }} PluginView
  */
 
@@ -36,7 +44,6 @@ import { createLocalTunnel, TunnelError } from './tunnel.mjs'
  * @typedef {object} Route
  * @property {TunnelName} via
  * @property {Tunnel} tunnel
- * @property {boolean} fastLinkOffered Whether it was so slow that the host may want another one.
  */
 
 /**
@@ -44,7 +51,12 @@ import { createLocalTunnel, TunnelError } from './tunnel.mjs'
  * @typedef {object} Run
  * @property {ReturnType<typeof createShareServer>} server
  * @property {Promise<import('./tunnel.mjs').Origin>} origin
- * @property {Route[]} routes Every tunnel of this share. Only the last one can change the share.
+ * @property {Route[]} routes Every tunnel this share ever started, for the teardown.
+ * @property {Set<Route>} inUse
+ *   The tunnels that can still change the share: those that are starting, then only the carrier,
+ *   and none once the share stops.
+ * @property {Route | null} carrier The first tunnel that came up, which has the share's link.
+ * @property {FastLink} fastLink
  * @property {import('./terminal-source.mjs').TerminalSource} source
  * @property {{ stop: () => void }} watch
  */
@@ -298,26 +310,17 @@ export function createPlugin(
   /** Aborted by each stop, so that a start that is still checking opens nothing. */
   let checks = new AbortController()
 
-  const currentRoute = () => run?.routes.at(-1)
-
-  /**
-   * Whether what happens to this tunnel still matters to the share.
-   * @param {Route} route
-   */
-  const isInUse = (route) => route === currentRoute() && share.view.phase !== 'stopping'
-
   /**
    * @param {HostView} view
    * @returns {PluginView}
    */
   function withTunnel(view) {
-    const route = currentRoute()
     return {
       ...view,
       tunnel: binary.state,
       installError: binary.installError,
-      via: route?.via ?? null,
-      fastLinkOffered: view.phase === 'starting' && route?.fastLinkOffered === true,
+      via: run?.carrier?.via ?? null,
+      fastLink: run && view.phase === 'starting' ? run.fastLink : { state: 'none' },
     }
   }
 
@@ -410,7 +413,7 @@ export function createPlugin(
     const server = createShareServer({
       share,
       page: GUEST_PAGE,
-      countryHeader: () => tunnels[currentRoute()?.via ?? via].countryHeader,
+      countryHeader: () => (run?.carrier ? tunnels[run.carrier.via].countryHeader : null),
       timers,
     })
     const source = createPollingSource({
@@ -421,67 +424,108 @@ export function createPlugin(
       timers,
     })
     const watch = watchTerminal(terminal, workspaceId)
-    run = { server, origin: server.listen(), routes: [], source, watch }
+    run = {
+      server,
+      origin: server.listen(),
+      routes: [],
+      inUse: new Set(),
+      carrier: null,
+      fastLink: { state: 'none' },
+      source,
+      watch,
+    }
     openRoute(run, via)
     share.start(terminal, source.latest)
   }
 
   /**
-   * Gives the share a tunnel. The one it had, if any, can no longer change the share.
+   * Starts one more tunnel for the share. The first one that comes up carries it.
    * @param {Run} mine
    * @param {TunnelName} via
    */
   function openRoute(mine, via) {
-    const tunnel = tunnels[via].create({ binary, ssh, edge, log, timers })
-    const route = { via, tunnel, fastLinkOffered: false }
+    // Two tunnels can start at the same time, so each line of the log names its own.
+    const named = (/** @type {string} */ message) => log(`${via} ${message}`)
+    const route = { via, tunnel: tunnels[via].create({ binary, ssh, edge, log: named, timers }) }
     mine.routes.push(route)
+    mine.inUse.add(route)
+    if (via === FAST_TUNNEL) mine.fastLink = { state: 'opening' }
     publish(mine, route)
   }
 
   /**
-   * Brings a starting share to live. Never rejects: a failure ends the share with `lastError`.
+   * Never rejects: the outcome is in the share.
    * @param {Run} mine
    * @param {Route} route
    */
-  async function publish({ server, origin }, route) {
+  async function publish(mine, route) {
     const { tunnel, via } = route
-    /** @param {any} error */
-    const fail = (error) => {
-      const code = error instanceof TunnelError ? error.code : 'start-failed'
-      if (isInUse(route)) stop('error', { code, message: error.message })
-    }
-    tunnel.onExit(fail)
+    tunnel.onExit((error) => onDown(mine, route, error))
     const offer =
       via === DEFAULT_TUNNEL
-        ? timers.setTimeout(() => offerFastLink(route), FAST_LINK_OFFER_MS)
+        ? timers.setTimeout(() => offerFastLink(mine, route), FAST_LINK_OFFER_MS)
         : undefined
 
     try {
-      const where = await origin
-      if (!isInUse(route)) return
+      const where = await mine.origin
+      if (!mine.inUse.has(route)) return
       const { publicUrl } = await tunnel.start(where)
-      if (isInUse(route)) share.ready(`${publicUrl}/?k=${server.token}`)
+      onUp(mine, route, publicUrl)
     } catch (error) {
-      fail(error)
+      onDown(mine, route, error)
     } finally {
       timers.clearTimeout(offer)
     }
   }
 
-  /** @param {Route} slow */
-  function offerFastLink(slow) {
-    if (!isInUse(slow) || !isUsable(ssh)) return
-    slow.fastLinkOffered = true
+  /**
+   * @param {Run} mine
+   * @param {Route} route
+   * @param {string} publicUrl
+   */
+  function onUp(mine, route, publicUrl) {
+    if (!mine.inUse.has(route)) return
+    mine.inUse = new Set([route])
+    mine.carrier = route
+    for (const other of mine.routes) {
+      if (other !== route) other.tunnel.stop()
+    }
+    share.ready(`${publicUrl}/?k=${mine.server.token}`)
+  }
+
+  /**
+   * Ends the share with `lastError`, unless another tunnel can still bring it to live.
+   * @param {Run} mine
+   * @param {Route} route
+   * @param {any} error
+   */
+  function onDown(mine, route, error) {
+    if (!mine.inUse.delete(route)) return
+    const { message } = error
+    if (mine.inUse.size === 0) {
+      stop('error', { code: error instanceof TunnelError ? error.code : 'start-failed', message })
+    } else if (route.via === FAST_TUNNEL) {
+      mine.fastLink = { state: 'failed', message }
+      post(share.view)
+    }
+  }
+
+  /**
+   * @param {Run} mine
+   * @param {Route} slow
+   */
+  function offerFastLink(mine, slow) {
+    if (!mine.inUse.has(slow) || mine.fastLink.state !== 'none' || !isUsable(ssh)) return
+    mine.fastLink = { state: 'offered' }
     post(share.view)
   }
 
-  /** Replaces the tunnel of a share that has no link yet. The server and its token stay. */
+  /** Opens a Pinggy tunnel next to those that are starting. The server and its token stay. */
   function useFastLink() {
-    const slow = currentRoute()
-    if (!run || !slow || share.view.phase !== 'starting') {
+    if (!run || share.view.phase !== 'starting') {
       throw codedError('conflict', 'No share is waiting for its link.')
     }
-    if (slow.via === FAST_TUNNEL) {
+    if (run.fastLink.state === 'opening') {
       throw codedError('conflict', 'Pinggy is already opening the link.')
     }
     if (!isUsable(ssh)) {
@@ -490,7 +534,6 @@ export function createPlugin(
         "Pinggy needs this computer's ssh program (/usr/bin/ssh), which cannot be used here. Keep waiting for the Cloudflare link.",
       )
     }
-    slow.tunnel.stop()
     openRoute(run, FAST_TUNNEL)
     post(share.view)
   }
@@ -505,6 +548,7 @@ export function createPlugin(
     checks = new AbortController()
     if (!run || share.view.phase === 'stopping') return teardown
     const { server, routes, source, watch } = run
+    run.inUse.clear()
     watch.stop()
     source.setActive(false)
     share.stop(reason, error)
@@ -530,8 +574,9 @@ export function createPlugin(
     return currentView()
   })
   /**
-   * Answers with the share still in phase `starting`, now on the fast tunnel. The outcome follows
-   * as after `share.start`. Rejects with `conflict` when nothing was replaced.
+   * Answers with the share still in phase `starting` and `fastLink` in state `opening`. The outcome
+   * follows as after `share.start`, or `fastLink` becomes `failed` while the share waits on. Then it
+   * may be sent again. Rejects with `conflict` when no tunnel was opened.
    */
   orca.panels.handle('share.useFastLink', async () => {
     useFastLink()

@@ -43,7 +43,7 @@ const idle = {
   tunnel: INSTALLED,
   installError: null,
   via: null,
-  fastLinkOffered: false,
+  fastLink: { state: 'none' },
 }
 const missing = {
   ...idle,
@@ -60,9 +60,14 @@ const starting = {
   phase: 'starting',
   terminal: { id: 'term-1', title: 'Fix the bug' },
   requestedAt: now - 5 * MINUTE,
+}
+const live = {
+  ...starting,
+  phase: 'live',
+  link: LINK,
+  startedAt: now - 4 * MINUTE,
   via: 'cloudflared',
 }
-const live = { ...starting, phase: 'live', link: LINK, startedAt: now - 4 * MINUTE }
 
 /** What the worker says in each state that the panel draws differently. */
 export const VIEWS = {
@@ -84,8 +89,15 @@ export const VIEWS = {
     },
   },
   starting,
-  startingSlowly: { ...starting, fastLinkOffered: true },
-  startingFast: { ...starting, via: 'pinggy' },
+  startingSlowly: { ...starting, fastLink: { state: 'offered' } },
+  startingFast: { ...starting, fastLink: { state: 'opening' } },
+  startingAfterFastFailed: {
+    ...starting,
+    fastLink: {
+      state: 'failed',
+      message: 'Pinggy did not open a link within 30 seconds. Check your internet connection.',
+    },
+  },
   live,
   liveFast: {
     ...live,

@@ -253,7 +253,7 @@ describe('stop', () => {
       tunnel: INSTALLED,
       installError: null,
       via: null,
-      fastLinkOffered: false,
+      fastLink: { state: 'none' },
     })
     for (const guest of [approved, pending, silent]) await assertEnded(guest, 'stopped')
     await assert.rejects(fetch(link), (error) => error.cause.code === 'ECONNREFUSED')

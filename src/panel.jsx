@@ -224,14 +224,18 @@ function Starting({ view }) {
   return (
     <>
       <Title>{view.terminal?.title}</Title>
-      {view.via === 'pinggy' ? <OpeningThroughPinggy /> : <OpeningThroughCloudflare view={view} />}
+      {view.fastLink.state === 'opening' ? (
+        <OpeningThroughPinggy />
+      ) : (
+        <OpeningThroughCloudflare view={view} />
+      )}
       <Action onPress={() => send('share.stop')}>Cancel</Action>
     </>
   )
 }
 
 /** @type {Screen} */
-function OpeningThroughCloudflare({ view: { requestedAt, fastLinkOffered } }) {
+function OpeningThroughCloudflare({ view: { requestedAt, fastLink } }) {
   return (
     <>
       <Spinner label="Opening the public link" />
@@ -244,7 +248,13 @@ function OpeningThroughCloudflare({ view: { requestedAt, fastLinkOffered } }) {
           Started <RelativeTime at={requestedAt} />
         </Text>
       )}
-      {fastLinkOffered && <FastLinkOffer />}
+      {fastLink.state === 'failed' && (
+        <Callout tone="warning" title="Pinggy did not open a link">
+          <Text>{fastLink.message}</Text>
+          <Text>The share is still waiting for the Cloudflare link.</Text>
+        </Callout>
+      )}
+      {(fastLink.state === 'offered' || fastLink.state === 'failed') && <FastLinkOffer />}
     </>
   )
 }

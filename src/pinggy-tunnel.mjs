@@ -78,23 +78,27 @@ const cleanEnvironment = () =>
 const withoutAddresses = (line) =>
   line.replace(/\S+/g, (word) => (HAS_AN_ADDRESS.test(word) ? '[address]' : word))
 
-/** @type {import('./relay-tunnel.mjs').RelayErrors} */
+/**
+ * A start that fails may end the share, or leave it waiting for Cloudflare. Its message must be
+ * right in both cases, so it never says to share again.
+ * @type {import('./relay-tunnel.mjs').RelayErrors}
+ */
 const errors = {
   missing: () =>
     new TunnelError(
       'tunnel-missing',
-      "Pinggy needs this computer's ssh program (/usr/bin/ssh), which cannot be used here. Share again to get a link from Cloudflare.",
+      "Pinggy needs this computer's ssh program (/usr/bin/ssh), which cannot be used here.",
     ),
   timeout: () =>
     new TunnelError(
       'tunnel-timeout',
-      'Pinggy did not open a link within 30 seconds. Check your internet connection and share again.',
+      'Pinggy did not open a link within 30 seconds. Check your internet connection.',
     ),
   exited(step, lastOutput) {
     if (lastOutput.some((line) => line.includes('Host key verification failed'))) {
       return new TunnelError(
         'tunnel-unverified',
-        'The server that answered for Pinggy did not show the key this plugin expects, so no link was opened. Try another network, or share again and wait for the Cloudflare link.',
+        'The server that answered for Pinggy did not show the key this plugin expects, so no link was opened. This network may redirect the connection, or Pinggy may have a new key.',
       )
     }
     return step === 'up'
@@ -104,7 +108,7 @@ const errors = {
         )
       : new TunnelError(
           'tunnel-exited',
-          'The connection to Pinggy ended before the link was ready. Check your internet connection and share again.',
+          'The connection to Pinggy ended before the link was ready. Check your internet connection.',
         )
   },
 }
