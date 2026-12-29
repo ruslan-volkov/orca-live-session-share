@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# The Orca whose CLI runs the checks. The hash is the one that Orca publishes in
+# orca-server-sha256sums.txt for that release. Change both together.
+env:
+  ORCA_VERSION: 1.4.326
+  ORCA_SHA256: fe3427e08578d9472ab55fa0d417f0fcff70b60899839a76ef266446bfae3529
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      # The server build of Orca holds the CLI without the desktop app. It names
+      # the command `orca-ide`, not `orca`.
+      - name: Install the Orca CLI
+        run: |
+          curl -fsSLO "https://github.com/stablyai/orca/releases/download/v$ORCA_VERSION/orca-server-linux-x64.tar.gz"
+          echo "$ORCA_SHA256  orca-server-linux-x64.tar.gz" | sha256sum -c
+          tar xzf orca-server-linux-x64.tar.gz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/orca-server-$ORCA_VERSION-linux-x64/bin" >> "$GITHUB_PATH"
+
+      - name: Manifest
+        run: orca-ide plugin validate .
+
+      - name: Panel states
+        run: orca-ide plugin check .
+
+      - name: Tests
+        run: orca-ide plugin test .
+
+      - name: Write Orca's typings
+        run: orca-ide plugin types .
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
