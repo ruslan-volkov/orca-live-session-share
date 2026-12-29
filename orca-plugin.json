@@ -8,7 +8,7 @@
   "repository": "https://github.com/ruslan-volkov/orca-live-session-share",
   "license": "MIT",
   "engines": { "orca": ">=1.4.259" },
-  "main": "src/worker.mjs",
+  "main": "src/worker.ts",
   "capabilities": [
     { "kind": "terminal:read" },
     { "kind": "workspace:read" },
@@ -20,7 +20,7 @@
         "id": "share",
         "title": "Live Session Share",
         "icon": "link",
-        "entry": "src/panel.jsx",
+        "entry": "src/panel.tsx",
         "ui": "components"
       }
     ],

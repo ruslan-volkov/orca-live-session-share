@@ -87,13 +87,23 @@ The share keeps waiting for Cloudflare while Pinggy starts, and the first link t
 
 ## Development
 
-The plugin is plain JavaScript with no dependencies and no build step. In a clone of the repository, run:
+The plugin is TypeScript that Orca runs as it is, with no build step and no runtime dependencies. In a clone of the repository, run:
 
 ```sh
 orca plugin validate .   # checks the manifest and the files it names
 orca plugin check .      # draws the panel in each of its states
 orca plugin test .       # runs the tests
 ```
+
+Orca removes the types when it loads a file and does not check them. To check them, run:
+
+```sh
+orca plugin types .      # writes Orca's typings to .orca/types
+npm install              # installs TypeScript and the Node.js typings
+npm run typecheck
+```
+
+`orca plugin inspect .` refuses a folder that has `node_modules` in it, so move that folder away before you run it. Orca skips `node_modules` when it loads a development folder.
 
 ## License
 
