@@ -256,6 +256,7 @@ export function createPlugin(
     ssh = SYSTEM_SSH,
     edge,
     tunnels = TUNNELS,
+    now = Date.now,
   }: {
     binary?: CloudflaredBinary
     clipboard?: Clipboard
@@ -263,13 +264,14 @@ export function createPlugin(
     edge?: Edge
     tunnels?: Record<TunnelName, TunnelKind>
     timers?: Timers
+    now?: () => number
   } = {},
 ) {
   const log = (message: string) => orca.log(message)
   const showStatus = createStatusBar(orca)
   const notifyJoins = createNotifier(orca, timers, JOIN_REQUESTS)
   const notifySuggestions = createNotifier(orca, timers, SUGGESTIONS)
-  const share = new Share({ ...guestIo, changed })
+  const share = new Share({ ...guestIo, changed }, { now })
 
   /** The current share, or null when the phase is `idle`. */
   let run: Run | null = null
@@ -489,13 +491,12 @@ export function createPlugin(
    * Copies the text that the view shows under this id, then answers with the suggestion as
    * `copied`. The text is read before the clipboard is written and the mark goes by id, so a guest
    * who sends a new suggestion meanwhile changes neither. Rejects with `conflict` when no
-   * suggestion has the id, and with `action_failed` when the clipboard fails. Then nothing changed.
+   * suggestion has the id or the host cannot have read it yet, and with `action_failed` when the
+   * clipboard fails. Then nothing changed.
    */
   orca.panels.handle('suggestion.copy', async (input) => {
     const id = parseId(input)
-    const suggestion = share.view.guests.find((guest) => guest.suggestion?.id === id)?.suggestion
-    if (!suggestion) throw codedError('conflict', 'That suggestion is gone. Nothing was copied.')
-    await copy(suggestion.text, 'suggestion')
+    await copy(share.textToCopy(id), 'suggestion')
     share.copied(id)
     return currentView()
   })

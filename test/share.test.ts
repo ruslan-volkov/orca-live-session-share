@@ -423,6 +423,33 @@ describe('suggestion', () => {
     })
   }
 
+  test('has a text to copy only once the host has had a second to read it', () => {
+    const scene = setUpWatching()
+    scene.setTime(5_000)
+    const { id } = scene.send('npm test')
+    const justArrived = {
+      code: 'conflict',
+      message: 'That suggestion has just arrived. Read it, then press Copy again.',
+    }
+    assert.throws(() => scene.share.textToCopy(id), justArrived)
+    scene.setTime(5_999)
+    assert.throws(() => scene.share.textToCopy(id), justArrived)
+    scene.setTime(6_000)
+    assert.equal(scene.share.textToCopy(id), 'npm test')
+    assert.equal(scene.slot()!.status, 'pending', 'reading the text marks nothing')
+  })
+
+  test('has no text to copy once it is gone', () => {
+    const scene = setUpWatching()
+    const { id } = scene.send('npm test')
+    scene.setTime(60_000)
+    scene.share.dismiss(id)
+    assert.throws(() => scene.share.textToCopy(id), {
+      code: 'conflict',
+      message: 'That suggestion is gone. Nothing was copied.',
+    })
+  })
+
   test('cannot be replaced while it waits, and only the connection that tried is told', () => {
     const scene = setUpWatching()
     const tab = scene.join(guestId(1))

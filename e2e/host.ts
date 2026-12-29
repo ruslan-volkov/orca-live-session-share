@@ -12,7 +12,9 @@ import { fakeOrca, loadPlugin, startShare } from '../test-support/orca.ts'
  */
 async function shareTerminal() {
   const orca = fakeOrca()
-  const plugin = loadPlugin(orca)
+  /** How long the host has spent on reading suggestions. The plugin's clock is ahead by it. */
+  let reading = 0
+  const plugin = loadPlugin(orca, { now: () => Date.now() + reading })
   const { link } = await startShare(orca, {
     terminalId: 'term-1',
     title: 'Fix the bug',
@@ -34,11 +36,15 @@ async function shareTerminal() {
     )
   }
 
-  /** Presses a button beside the suggestion of the guest with this name. */
+  /**
+   * Reads the suggestion of the guest with this name for a second, which is the time before the
+   * plugin lets the host copy it. Then presses a button beside it.
+   */
   async function press(button: 'copy' | 'dismiss', name: string) {
     const { guests } = await orca.request('share.view')
     const id = guests.find((guest) => guest.name === name)?.suggestion?.id
     if (!id) throw new Error(`The host sees no suggestion from ${name}.`)
+    reading += 1_000
     await orca.request(`suggestion.${button}`, { id })
   }
 

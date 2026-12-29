@@ -296,7 +296,7 @@ function FastLinkOffer() {
 function Live({ view: { terminal, link, startedAt, guests, via } }: { view: PluginView }) {
   const waiting = guests.filter(({ status }) => status === 'pending')
   const approved = guests.filter(({ status }) => status === 'approved')
-  // Oldest first, so that a new one does not move those the host is reading.
+  // Oldest first, so that a new one goes below those the host is reading.
   const suggestions = guests
     .flatMap(({ name, suggestion }) => (suggestion ? [{ ...suggestion, from: name }] : []))
     .toSorted((a, b) => a.sentAt - b.sentAt)

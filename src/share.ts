@@ -80,6 +80,8 @@ const MAX_GUESTS = 20
 const MAX_CONNECTIONS_PER_GUEST = 4
 const MAX_NAME_LENGTH = 32
 const MAX_SUGGESTION_LENGTH = 500
+/** Nobody reads a suggestion in less. */
+const READING_TIME_MS = 1_000
 const DEFAULT_NAME = 'Guest'
 
 const PHASE_TRANSITIONS: Record<Phase, Partial<Record<PhaseEvent, Phase>>> = {
@@ -149,6 +151,8 @@ function parseGuestMessage(text: string): GuestMessage | null {
   }
   return null
 }
+
+const conflict = (message: string) => Object.assign(new Error(message), { code: 'conflict' })
 
 /** The state of one plugin's share: its phase, its guests and their connections. */
 export class Share<C extends Connection = Connection> {
@@ -278,6 +282,21 @@ export class Share<C extends Connection = Connection> {
   }
 
   /**
+   * The text that the host read under this id, for the clipboard. Throws `conflict` when no
+   * suggestion has the id, and when the suggestion has just arrived. A guest whose suggestion was
+   * copied can send the next one at once, and the panel draws it where the old one was. So without
+   * the wait, the second press of a double click would copy a text that the host has not read.
+   */
+  textToCopy(id: string) {
+    const suggestion = this.#suggesterOf(id)?.suggestion
+    if (!suggestion) throw conflict('That suggestion is gone. Nothing was copied.')
+    if (this.#now() - suggestion.sentAt < READING_TIME_MS) {
+      throw conflict('That suggestion has just arrived. Read it, then press Copy again.')
+    }
+    return suggestion.text
+  }
+
+  /**
    * The host's clipboard has the suggestion's text. The guest is told the first time. An id that
    * names no suggestion changes nothing, so a copy that crosses with the guest's removal is
    * harmless.
@@ -337,8 +356,7 @@ export class Share<C extends Connection = Connection> {
   #enter(event: PhaseEvent) {
     const next = PHASE_TRANSITIONS[this.#phase][event]
     if (!next) {
-      const error = new Error(`Cannot ${event} a share that is ${this.#phase}.`)
-      throw Object.assign(error, { code: 'conflict' })
+      throw conflict(`Cannot ${event} a share that is ${this.#phase}.`)
     }
     this.#phase = next
   }
