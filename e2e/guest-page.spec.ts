@@ -175,7 +175,6 @@ test('the newest line stays in view, unless the guest scrolled up', async ({ pag
   await expect.poll(() => visibleEnd(terminal)).toBe('newest')
 })
 
-/** Every message that the page sends to the host from now on, as the host would parse it. */
 function messagesFrom(page: Page) {
   const messages: { t: string; text?: string }[] = []
   page.on('websocket', (socket) =>
@@ -218,7 +217,7 @@ test('a guest suggests a prompt, and is told what the host did with it', async (
     { from: 'Ana', text: 'run the tests', status: 'pending' },
   ])
 
-  await host.copy('Ana')
+  await host.readAndCopy('Ana')
   expect(host.clipboard).toEqual(['run the tests'])
   await expect(page.getByText('The host copied your suggestion.')).toBeVisible()
   await expect(suggestionField(page)).toBeEditable()
@@ -277,7 +276,7 @@ test('a guest who reloads the page finds the suggestion still with the host', as
   await expect(suggestionField(page)).toBeDisabled()
   await expect(sendButton(page)).toBeDisabled()
 
-  await host.copy('Ana')
+  await host.readAndCopy('Ana')
   await expect(page.getByText('The host copied your suggestion.')).toBeVisible()
   await expect(suggestionField(page)).toBeEditable()
 

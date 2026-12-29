@@ -179,14 +179,12 @@ function createStatusBar(orca: OrcaWorkerApi) {
   }
 }
 
-/** Something of a guest that waits for the host, and the notification that says so. */
-type Waiting = {
-  /** The id of what waits, or null when this guest has nothing of the kind. */
+type WaitingKind = {
   idOf: (guest: GuestView) => string | null
   describe: (guests: GuestView[], terminalTitle?: string) => HostParams<'notifications.show'>
 }
 
-const JOIN_REQUESTS: Waiting = {
+const JOIN_REQUESTS: WaitingKind = {
   idOf: ({ id, status }) => (status === 'pending' ? id : null),
   describe: (guests, terminalTitle) =>
     guests.length === 1
@@ -201,7 +199,7 @@ const JOIN_REQUESTS: Waiting = {
 }
 
 /** The host reads a suggestion's text in the panel, beside the button that copies it. */
-const SUGGESTIONS: Waiting = {
+const SUGGESTIONS: WaitingKind = {
   idOf: ({ suggestion }) => (suggestion?.status === 'pending' ? suggestion.id : null),
   describe: ([{ name }, ...others], terminalTitle) =>
     others.length === 0
@@ -220,8 +218,7 @@ const SUGGESTIONS: Waiting = {
  * anyone with the link can ask to join again and again, and a guest whose suggestion was copied
  * can send the next one.
  */
-function createNotifier(orca: OrcaWorkerApi, timers: Timers, { idOf, describe }: Waiting) {
-  /** What the host was told about and still waits. */
+function createNotifier(orca: OrcaWorkerApi, timers: Timers, { idOf, describe }: WaitingKind) {
   let announced = new Set<string>()
   let pause: ReturnType<typeof setTimeout> | null = null
   let latest: HostView
@@ -488,7 +485,7 @@ export function createPlugin(
    * Copies the text that the view shows under this id, then answers with the suggestion as
    * `copied`. The text is read before the clipboard is written and the mark goes by id, so a guest
    * who sends a new suggestion meanwhile changes neither. Rejects with `conflict` when no
-   * suggestion has the id or the host cannot have read it yet, and with `action_failed` when the
+   * suggestion has the id or the panel's list has just changed, and with `action_failed` when the
    * clipboard fails. Then nothing changed.
    */
   orca.panels.handle('suggestion.copy', async (input) => {
@@ -500,7 +497,6 @@ export function createPlugin(
     share.copied(id)
     return currentView()
   })
-  /** An id that names no suggestion changes nothing. */
   orca.panels.handle('suggestion.dismiss', async (input) => {
     share.dismiss(parseId(input))
     return currentView()

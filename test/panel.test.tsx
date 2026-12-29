@@ -383,12 +383,10 @@ describe('a live share', () => {
     const waits = WITH_SUGGESTION
     const copied = WITH_COPIED_SUGGESTION
     const view = { ...VIEWS.live, guests: [WAITING, waits, copied] }
-    /** The same guests, with another suggestion in the slot of the first one. */
     const withSlot = (suggestion: PluginView['guests'][number]['suggestion']) => ({
       ...view,
       guests: [WAITING, { ...waits, suggestion }, copied],
     })
-    /** What a person reads about one suggestion. */
     const row = ({ id }: { id: string }) => panel.find({ type: 'ListItem', testId: id })
     const inside = ({ id }: { id: string }, text: string) =>
       panel

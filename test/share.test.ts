@@ -267,7 +267,6 @@ describe('suggestion', () => {
     status,
   })
 
-  /** A share that Ana watches from one connection, which has read everything so far. */
   function setUpWatching() {
     const scene = setUp()
     const conn = scene.join(guestId(1), 'Ana')
@@ -276,9 +275,7 @@ describe('suggestion', () => {
     return {
       ...scene,
       conn,
-      /** What the host sees in Ana's slot. */
       slot: () => scene.share.view.guests[0].suggestion,
-      /** Sends a suggestion that the host gets, and returns it as the host sees it. */
       send(text: string) {
         scene.share.received(conn, suggest(text))
         const suggestion = this.slot()
@@ -423,20 +420,65 @@ describe('suggestion', () => {
     })
   }
 
-  test('has a text to copy only once the host has had a second to read it', () => {
+  const justMoved = {
+    code: 'conflict',
+    message: 'The list has just changed. Check the suggestion, then press Copy again.',
+  }
+
+  test('has a text to copy only once it has been in the list for a second', () => {
     const scene = setUpWatching()
     scene.setTime(5_000)
     const { id } = scene.send('npm test')
-    const justArrived = {
-      code: 'conflict',
-      message: 'That suggestion has just arrived. Read it, then press Copy again.',
-    }
-    assert.throws(() => scene.share.textToCopy(id), justArrived)
+    assert.throws(() => scene.share.textToCopy(id), justMoved)
     scene.setTime(5_999)
-    assert.throws(() => scene.share.textToCopy(id), justArrived)
+    assert.throws(() => scene.share.textToCopy(id), justMoved)
     scene.setTime(6_000)
     assert.equal(scene.share.textToCopy(id), 'npm test')
     assert.equal(scene.slot()!.status, 'pending', 'reading the text marks nothing')
+  })
+
+  test('has no text to copy in the second after another row of the list came or went', () => {
+    const scene = setUpWatching()
+    const bo = scene.join(guestId(2), 'Bo')
+    scene.share.decide(guestId(2), 'approve')
+    scene.setTime(10_000)
+    const { id } = scene.send('npm test')
+    const copies = () => scene.share.textToCopy(id)
+    /** Whatever `moveRow` does, the host cannot copy for a second. */
+    const stopsCopyingAt = (time: number, moveRow: () => void) => {
+      scene.setTime(time)
+      assert.equal(copies(), 'npm test')
+      moveRow()
+      assert.throws(copies, justMoved)
+      scene.setTime(time + 999)
+      assert.throws(copies, justMoved)
+      scene.setTime(time + 1_000)
+      assert.equal(copies(), 'npm test')
+    }
+
+    stopsCopyingAt(20_000, () => scene.share.received(bo, suggest('ls')))
+    let cy = scene.connect()
+    stopsCopyingAt(30_000, () => scene.share.received(cy, hello(guestId(3), 'Cy')))
+    stopsCopyingAt(40_000, () => scene.share.disconnected(cy))
+    cy = scene.join(guestId(3), 'Cy')
+    stopsCopyingAt(50_000, () => scene.share.decide(guestId(3), 'deny'))
+    stopsCopyingAt(60_000, () => scene.share.dismiss(scene.share.view.guests[1].suggestion!.id))
+  })
+
+  test('has a text to copy at once when nothing in the list moved', () => {
+    const scene = setUpWatching()
+    const bo = scene.join(guestId(2), 'Bo')
+    scene.share.decide(guestId(2), 'approve')
+    scene.setTime(10_000)
+    const { id } = scene.send('npm test')
+    scene.setTime(20_000)
+
+    scene.share.disconnected(bo)
+    assert.equal(scene.share.textToCopy(id), 'npm test', 'a guest went away')
+    scene.share.copied(id)
+    assert.equal(scene.share.textToCopy(id), 'npm test', 'the host copied it')
+    scene.share.frame(frame)
+    assert.equal(scene.share.textToCopy(id), 'npm test', 'the terminal printed')
   })
 
   test('has no text to copy once it is gone', () => {

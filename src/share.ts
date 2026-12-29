@@ -42,7 +42,6 @@ export type Guest = {
   requestedAt: number
   approvedAt: number | null
   client: Client
-  /** The guest's one slot. Only an approved guest has a suggestion in it. */
   suggestion: Suggestion | null
 }
 
@@ -80,8 +79,8 @@ const MAX_GUESTS = 20
 const MAX_CONNECTIONS_PER_GUEST = 4
 const MAX_NAME_LENGTH = 32
 const MAX_SUGGESTION_LENGTH = 500
-/** Nobody reads a suggestion in less. */
-const READING_TIME_MS = 1_000
+/** How long the panel's list must stand still before the host can copy from it. */
+export const READING_TIME_MS = 1_000
 const DEFAULT_NAME = 'Guest'
 
 const PHASE_TRANSITIONS: Record<Phase, Partial<Record<PhaseEvent, Phase>>> = {
@@ -113,7 +112,6 @@ const UNSAFE_IN_TEXT = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u202
  */
 const removeUnsafe = (text: string) => text.toWellFormed().replace(UNSAFE_IN_TEXT, '')
 
-/** The first `length` characters, and never half of one. */
 const cut = (text: string, length: number) => [...text].slice(0, length).join('').trimEnd()
 
 function cleanName(name: unknown) {
@@ -134,7 +132,6 @@ function cleanSuggestion(text: string) {
 type Hello = { t: 'hello'; id: string; name: string }
 type GuestMessage = Hello | { t: 'suggest'; text: string }
 
-/** One of the messages a guest may send, cleaned, or null for anything else. */
 function parseGuestMessage(text: string): GuestMessage | null {
   let message: { t?: unknown; guest?: unknown; name?: unknown; text?: unknown } | null
   try {
@@ -168,6 +165,9 @@ export class Share<C extends Connection = Connection> {
   /** Denied and kicked guests stay here so their ids stay refused. */
   #guests = new Map<string, Guest>()
   #connections = new Map<C, { client: Client; guest: Guest | null }>()
+  /** What the panel lists for the host to act on: the requests to join, then the suggestions. */
+  #rows = ''
+  #rowsMovedAt = 0
 
   constructor(io: ShareIo<C>, { now = Date.now }: { now?: () => number } = {}) {
     this.#io = io
@@ -238,7 +238,6 @@ export class Share<C extends Connection = Connection> {
     this.#connections.set(conn, { client, guest: null })
   }
 
-  /** A connection says hello once, then may suggest while its guest is approved. */
   received(conn: C, text: string) {
     const connection = this.#connections.get(conn)
     if (!connection) return
@@ -283,24 +282,20 @@ export class Share<C extends Connection = Connection> {
 
   /**
    * The text that the host read under this id, for the clipboard. Throws `conflict` when no
-   * suggestion has the id, and when the suggestion has just arrived. A guest whose suggestion was
-   * copied can send the next one at once, and the panel draws it where the old one was. So without
-   * the wait, the second press of a double click would copy a text that the host has not read.
+   * suggestion has the id, and for a second after a row of the panel's list came or went. A guest
+   * can make that happen at any moment, with a suggestion in place of one that was copied or with
+   * a request to join. The rows under the host's pointer then move, and without the wait the second
+   * press of a double click would copy a text that the host did not choose.
    */
   textToCopy(id: string) {
     const suggestion = this.#suggesterOf(id)?.suggestion
     if (!suggestion) throw conflict('That suggestion is gone. Nothing was copied.')
-    if (this.#now() - suggestion.sentAt < READING_TIME_MS) {
-      throw conflict('That suggestion has just arrived. Read it, then press Copy again.')
+    if (this.#now() - this.#rowsMovedAt < READING_TIME_MS) {
+      throw conflict('The list has just changed. Check the suggestion, then press Copy again.')
     }
     return suggestion.text
   }
 
-  /**
-   * The host's clipboard has the suggestion's text. The guest is told the first time. An id that
-   * names no suggestion changes nothing, so a copy that crosses with the guest's removal is
-   * harmless.
-   */
   copied(id: string) {
     const guest = this.#suggesterOf(id)
     if (guest?.suggestion?.status !== 'pending') return
@@ -309,7 +304,6 @@ export class Share<C extends Connection = Connection> {
     this.#changed()
   }
 
-  /** Removes a suggestion. The guest is told only when the host never copied it. */
   dismiss(id: string) {
     const guest = this.#suggesterOf(id)
     if (!guest?.suggestion) return
@@ -381,7 +375,6 @@ export class Share<C extends Connection = Connection> {
       this.#io.send(conn, { t: 'approved', terminal: { title: this.#terminal.title } })
       const frame = this.#latestFrame()
       if (frame) this.#io.send(conn, frame)
-      // What the host did with a suggestion is told once. Only one that still waits is said again.
       if (guest.suggestion?.status === 'pending') {
         this.#io.send(conn, { t: 'suggestion', status: 'pending' })
       }
@@ -392,7 +385,6 @@ export class Share<C extends Connection = Connection> {
     for (const conn of this.#connectionsOf(guest)) this.#io.send(conn, { t: 'suggestion', status })
   }
 
-  /** The guest whose slot holds the suggestion with this id. */
   #suggesterOf(id: string) {
     return [...this.#guests.values()].find((guest) => guest.suggestion?.id === id)
   }
@@ -418,6 +410,17 @@ export class Share<C extends Connection = Connection> {
   }
 
   #changed() {
-    this.#io.changed(this.view)
+    const view = this.view
+    const rows = view.guests
+      .flatMap(({ id, status, suggestion }) => [
+        status === 'pending' ? id : [],
+        suggestion?.id ?? [],
+      ])
+      .join()
+    if (rows !== this.#rows) {
+      this.#rows = rows
+      this.#rowsMovedAt = this.#now()
+    }
+    this.#io.changed(view)
   }
 }

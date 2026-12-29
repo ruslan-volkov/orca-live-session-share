@@ -393,11 +393,6 @@ function Waiting({ guests }: { guests: GuestView[] }) {
   )
 }
 
-/**
- * Each button sends the id of the suggestion it was drawn with, and the worker copies the text of
- * that id or nothing. Whether one was copied is in the view, so the panel still shows it when Orca
- * runs it again.
- */
 function Suggestions({ suggestions }: { suggestions: (Suggestion & { from: string })[] }) {
   return (
     <Stack gap="xs">

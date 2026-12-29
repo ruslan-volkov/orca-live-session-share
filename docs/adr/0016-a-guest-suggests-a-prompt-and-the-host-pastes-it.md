@@ -9,7 +9,7 @@ The host's reading is the only check on what a suggestion does. These rules make
 - **A suggestion is one line with nothing hidden.** Whitespace becomes single spaces. Control characters, format characters and the characters that Unicode draws as nothing are removed (`cleanSuggestion` in `src/share.ts`). So a paste cannot press Enter or start an escape sequence, and the clipboard holds no text that the panel does not show.
 - **A guest has one slot, and cannot replace a suggestion that waits.** The guest sends the next one only after the host has copied or dismissed the first. A guest cannot fill the panel.
 - **Copy names a suggestion, not a guest.** A suggestion never changes its text, and each one gets a random id. A press on a suggestion that is gone copies nothing.
-- **Copy refuses a suggestion in the second after it arrived** (`Share.textToCopy`). A guest whose suggestion was copied can send the next one at once, and the panel draws it where the old one was. Without the wait, the second press of a double click would copy it unread.
+- **Copy waits for a second after a row of the panel's list came or went** (`Share.textToCopy`). The list holds the requests to join and the suggestions. A guest can change it at any moment, with the next suggestion after one that was copied or with a request to join, and the rows under the host's pointer then move. Without the wait, the second press of a double click would copy a text that the host did not choose.
 - **The text shows in the panel only.** The notification names the guest. The log, the status bar and the notification never hold the text.
 
 ## Considered Options
@@ -24,6 +24,7 @@ The host's reading is the only check on what a suggestion does. These rules make
 - **A prompt of several lines arrives as one line.**
 - **The host can still paste a harmful command.** The rules keep the text honest, not safe.
 - **A guest cannot take a suggestion back**, and waits until the host acts on it.
+- **In a busy share the host presses Copy twice.** Each request to join and each new suggestion starts the second again.
 - **An emoji made of joined parts comes apart**, and a script that needs a zero-width joiner loses it. A guest's name is cleaned the same way.
 - **The page counts 500 UTF-16 units and the server 500 code points.** A guest can type 250 emoji where the server would take 500.
 - **A guest who was away when the host acted is not told.** The form is free again on return.

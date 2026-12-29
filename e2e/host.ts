@@ -3,6 +3,7 @@ import { connect, createServer } from 'node:net'
 import type { AddressInfo, Socket } from 'node:net'
 import { pipeline } from 'node:stream'
 import { test as base } from '@playwright/test'
+import { READING_TIME_MS } from '../src/share.ts'
 import { fakeOrca, loadPlugin, startShare } from '../test-support/orca.ts'
 
 /**
@@ -12,9 +13,8 @@ import { fakeOrca, loadPlugin, startShare } from '../test-support/orca.ts'
  */
 async function shareTerminal() {
   const orca = fakeOrca()
-  /** How long the host has spent on reading suggestions. The plugin's clock is ahead by it. */
-  let reading = 0
-  const plugin = loadPlugin(orca, { now: () => Date.now() + reading })
+  let readForMs = 0
+  const plugin = loadPlugin(orca, { now: () => Date.now() + readForMs })
   const { link } = await startShare(orca, {
     terminalId: 'term-1',
     title: 'Fix the bug',
@@ -28,7 +28,6 @@ async function shareTerminal() {
     await orca.request(`guest.${decision}`, { id: guest.id })
   }
 
-  /** What the panel lists as suggestions. */
   async function suggestions() {
     const { guests } = await orca.request('share.view')
     return guests.flatMap(({ name, suggestion }) =>
@@ -36,15 +35,10 @@ async function shareTerminal() {
     )
   }
 
-  /**
-   * Reads the suggestion of the guest with this name for a second, which is the time before the
-   * plugin lets the host copy it. Then presses a button beside it.
-   */
   async function press(button: 'copy' | 'dismiss', name: string) {
     const { guests } = await orca.request('share.view')
     const id = guests.find((guest) => guest.name === name)?.suggestion?.id
     if (!id) throw new Error(`The host sees no suggestion from ${name}.`)
-    reading += 1_000
     await orca.request(`suggestion.${button}`, { id })
   }
 
@@ -54,9 +48,12 @@ async function shareTerminal() {
     deny: (name: string) => decide('deny', name),
     remove: (name: string) => decide('kick', name),
     suggestions,
-    copy: (name: string) => press('copy', name),
+    /** Looks at the panel for as long as the plugin asks before a copy, then presses Copy. */
+    async readAndCopy(name: string) {
+      readForMs += READING_TIME_MS
+      await press('copy', name)
+    },
     dismiss: (name: string) => press('dismiss', name),
-    /** What the host's clipboard received, the oldest first. */
     clipboard: orca.copied,
     /** Changes what the terminal shows. */
     print(...lines: string[]) {

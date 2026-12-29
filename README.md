@@ -48,7 +48,9 @@ An approved guest can suggest a prompt. Version 0.1.0 does not have suggestions.
 
 The plugin never types in your terminal. It puts the text on your clipboard, and you do the rest.
 
-The guest learns that you copied or dismissed the suggestion, and can then send another one. In the second after a suggestion arrives, **Copy** refuses it, because you cannot have read it yet.
+The guest learns that you copied or dismissed the suggestion, and can then send another one.
+
+For a second after a request to join or a suggestion comes or goes, **Copy** copies nothing and says so. A row may have moved under your pointer. Check the suggestion, then press **Copy** again.
 
 `cloudflared` is Cloudflare's tunnel program, and it needs no account. The plugin downloads version 2026.12.2 (20 to 41 MB) from Cloudflare's GitHub releases, only when you press **Install cloudflared**. It checks the program's SHA-256 hash against the one in its own code, after the download and before every use. It never uses a `cloudflared` that is already on your computer.
 

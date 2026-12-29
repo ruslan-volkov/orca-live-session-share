@@ -110,7 +110,7 @@ const UNREACHABLE_AFTER_ATTEMPTS = 5
 const element = (id) => document.getElementById(id)
 const [title, status, form, nameInput, notice, screen] =
   ['title', 'status', 'join', 'name', 'notice', 'screen'].map(element)
-const [suggestForm, suggestionInput, sendButton, suggestionStatus] =
+const [suggestForm, suggestionInput, sendButton, suggestionNote] =
   ['suggest', 'suggestion', 'send-button', 'suggestion-status'].map(element)
 
 const token = new URLSearchParams(location.search).get('k') ?? ''
@@ -148,27 +148,20 @@ screen.addEventListener('scroll', () => {
 })
 new ResizeObserver(scrollToBottom).observe(screen)
 
-/** The socket of a guest who watches, or null while there is none to send a suggestion on. */
-let watching = null
-/** What the host last said about this guest's suggestion: pending, copied or dismissed. */
-let suggestion = null
-/**
- * The first text that this page sent and the host has not answered. The host takes the first and
- * refuses a second, so its answer is about this one, whatever the field holds by then.
- */
-let sent = null
+let liveSocket = null
+let suggestionStatus = null
+let unanswered = null
 
-/** Only the host's word turns the field off, so a lost connection takes no text away. */
 function showSuggestion() {
-  const isPending = suggestion === 'pending'
+  const isPending = suggestionStatus === 'pending'
   suggestionInput.disabled = isPending
-  sendButton.disabled = isPending || !watching
-  const note = watching || isPending ? suggestion : 'offline'
-  suggestionStatus.textContent = STRINGS.suggestion[note] ?? ''
+  sendButton.disabled = isPending || !liveSocket
+  const note = liveSocket || isPending ? suggestionStatus : 'offline'
+  suggestionNote.textContent = STRINGS.suggestion[note] ?? ''
 }
 
-function setWatching(socket) {
-  watching = socket
+function setLiveSocket(socket) {
+  liveSocket = socket
   showSuggestion()
 }
 
@@ -182,18 +175,17 @@ const onMessage = {
     setState('live')
     setTitle(terminal.title)
     showOnly(screen)
-    // The host says next what the slot holds, if anything.
-    suggestion = null
-    setWatching(socket)
+    suggestionStatus = null
+    setLiveSocket(socket)
   },
   screen({ lines }) {
     screen.textContent = lines.join('\n')
     scrollToBottom()
   },
   suggestion({ status }) {
-    if (status === 'pending' && suggestionInput.value === sent) suggestionInput.value = ''
-    sent = null
-    suggestion = status
+    if (status === 'pending' && suggestionInput.value === unanswered) suggestionInput.value = ''
+    unanswered = null
+    suggestionStatus = status
     showSuggestion()
   },
   ended({ reason }) {
@@ -217,7 +209,7 @@ function connect(name, failedAttempts = 0) {
     onMessage[message.t]?.(message, socket)
   })
   socket.addEventListener('close', () => {
-    setWatching(null)
+    setLiveSocket(null)
     if (ended) return
     setState(failedAttempts < UNREACHABLE_AFTER_ATTEMPTS ? 'offline' : 'unreachable')
     const delay = Math.min(FIRST_RETRY_MS * 2 ** failedAttempts, MAX_RETRY_MS)
@@ -246,9 +238,9 @@ form.addEventListener('submit', (event) => {
 suggestForm.addEventListener('submit', (event) => {
   event.preventDefault()
   const text = suggestionInput.value
-  if (!watching || suggestion === 'pending' || text.trim() === '') return
-  watching.send(JSON.stringify({ t: 'suggest', text }))
-  sent ??= text
+  if (!liveSocket || suggestionStatus === 'pending' || text.trim() === '') return
+  liveSocket.send(JSON.stringify({ t: 'suggest', text }))
+  unanswered ??= text
 })
 
 const savedName = sessionStorage.getItem('guest-name')
