@@ -206,16 +206,16 @@ describe('a start that fails stops cloudflared and says why', () => {
   })
 
   test('tunnel-rate-limited: cloudflared exits on a 429', async (t) => {
-    const { tunnel, logs, exits } = await setUp(t, {
+    const scene = await setUp(t, {
       output: OUTPUT.requesting + OUTPUT.refused,
       then: 'exit 1',
     })
-    await assert.rejects(tunnel.start(ORIGIN), {
+    await assert.rejects(scene.tunnel.start(ORIGIN), {
       code: 'tunnel-rate-limited',
       message: 'Cloudflare refused a new tunnel. Wait a few minutes and try again.',
     })
-    assert.equal(exits, 0)
-    assert.match(logs.at(-1), /status 429/)
+    assert.equal(scene.exits, 0)
+    assert.match(scene.logs.at(-1), /status 429/)
   })
 
   test('tunnel-exited: cloudflared exits for another reason, and its API is no link', async (t) => {
