@@ -104,6 +104,30 @@ test('a link with a wrong token shows no form to join with', async ({ page, host
   await expect(joinButton(page)).toHaveCount(0)
 })
 
+test('a guest who opens the link on http moves to the same address on https', async ({
+  page,
+  host,
+}) => {
+  const visited: string[] = []
+  const sockets: string[] = []
+  page.on('websocket', (socket) => sockets.push(socket.url()))
+  await page.route('**://share.example/**', async (route) => {
+    visited.push(route.request().url())
+    await route.fulfill({ response: await route.fetch({ url: host.link }) })
+  })
+  // The page asks to join at once when it has a name, so this shows that it does not on http.
+  await page.addInitScript(() => {
+    if (location.protocol === 'http:') sessionStorage.setItem('guest-name', 'Ana')
+  })
+
+  const { search } = new URL(host.link)
+  await page.goto(`http://share.example/${search}`)
+  await expect(nameField(page)).toBeVisible()
+  await expect(page).toHaveURL(`https://share.example/${search}`)
+  expect(visited).toEqual([`http://share.example/${search}`, `https://share.example/${search}`])
+  expect(sockets).toEqual([])
+})
+
 test('a guest who loses the connection is told so, then watches on without asking', async ({
   page,
   host,

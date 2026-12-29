@@ -244,7 +244,10 @@ suggestForm.addEventListener('submit', (event) => {
 })
 
 const savedName = sessionStorage.getItem('guest-name')
-if (savedName === null) {
+if (!isSecureContext) {
+  // A Pinggy link also answers on http, where browsers have no Web Crypto.
+  location.protocol = 'https:'
+} else if (savedName === null) {
   showOnly(form)
   nameInput.focus()
 } else {
