@@ -12,6 +12,6 @@ The visible cost is `src/ws.ts`, a WebSocket server written by hand, because Nod
 
 ## Consequences
 
-- `src/ws.ts` does only what the guest page needs: text messages, pings and a clean close. It refuses binary messages and supports no extension. Its faults are ours to find, and `test/ws.test.ts` covers it.
+- `src/ws.ts` does only what the guest page needs: binary messages, pings and a clean close. It refuses text messages and supports no extension. Its faults are ours to find, and `test/ws.test.ts` covers it.
 - `package.json` lists only development tools, such as the type checker (ADR 0015). Orca needs none of them to run the plugin.
 - The directory refuses executables too. A program that the plugin needs is downloaded (ADR 0009) or is already on the computer (ADR 0013).

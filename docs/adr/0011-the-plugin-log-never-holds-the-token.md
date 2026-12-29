@@ -13,4 +13,5 @@ The risk is in the tunnel programs, because they print what they carry. `cloudfl
 - **The probe does not carry the token** (ADR 0010), so a wrong server that answers it learns nothing.
 - **The host's own `cloudflared` settings are left out**, because they could name a log file that receives the token.
 - **Some private details can still appear after a failure**: the address of a Cloudflare link without its token, or a local file path. The README says so.
+- **The keys that encrypt the messages stay out too** (ADR 0017). The public key of a guest is in the address of its connection, so `redact` removes it with the token.
 - **The rule covers the log, not the screen.** The command **Live Session Share: Show Status** shows the whole link.
