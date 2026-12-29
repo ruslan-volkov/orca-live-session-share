@@ -75,7 +75,8 @@ export function createLinkRace({
     inUse = new Set([route])
     carrier = route
     for (const other of routes) {
-      if (other !== route) other.tunnel.stop()
+      // The teardown stops it again, and reports the error.
+      if (other !== route) other.tunnel.stop().catch(() => {})
     }
     onReady(publicUrl)
   }
@@ -114,7 +115,7 @@ export function createLinkRace({
       routes.push(route)
       inUse.add(route)
       if (via === FAST_TUNNEL) fastLink = { state: 'opening' }
-      publish(route)
+      void publish(route)
     },
 
     /** No callback comes from now on. The tunnels go down once `after` resolves. */

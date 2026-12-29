@@ -37,7 +37,10 @@ export function createPollingSource({
   let latest: Frame | null = null
   let failedReads = 0
 
-  /** @param self A read that outlives its own polling is ignored. */
+  /**
+   * Never rejects: a read that fails is counted.
+   * @param self A read that outlives its own polling is ignored.
+   */
   async function poll(self: Polling) {
     const result = await read(terminalId).then(
       ({ lines }) => ({ lines }),
@@ -65,7 +68,7 @@ export function createPollingSource({
     if (active === (polling !== null)) return
     if (active) {
       polling = {}
-      poll(polling)
+      void poll(polling)
     } else {
       timers.clearTimeout(polling?.timer)
       polling = null

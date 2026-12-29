@@ -12,6 +12,8 @@
   "linter": {
     "rules": {
       "correctness": { "noUnusedImports": "error", "noUnusedVariables": "error" },
+      // Orca ends the worker, and the share with it, when nothing handles a rejection.
+      "nursery": { "noFloatingPromises": "error" },
       // Nearly all are `catch (error: any)`, to read the `code` that Node.js and Orca give an error.
       "suspicious": { "noExplicitAny": "off" }
     }

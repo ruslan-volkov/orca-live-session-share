@@ -88,7 +88,7 @@ export function setup({ subscriptions }: PanelContext) {
     plugin.on('share.changed', receive),
     on('workspace.changed', ({ context }) => set(workspace, context)),
   )
-  send('share.view')
+  void send('share.view')
 }
 
 /** A button that sends a request, so it is off while one is in flight. */

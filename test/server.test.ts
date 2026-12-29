@@ -348,7 +348,7 @@ describe('limits', () => {
     const greeted = await join(link, guestId(1))
     const silent = await openGuest(link)
     let silentClosed = false
-    silent.closed().then(() => (silentClosed = true))
+    void silent.closed().then(() => (silentClosed = true))
     await timers.advance(4_999)
     assert.deepEqual(await (await openGuest(link, { id: guestId(2) })).next(), { t: 'pending' })
     assert.equal(silentClosed, false)
