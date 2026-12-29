@@ -63,7 +63,7 @@ async function shareTerminal() {
   }
 }
 
-/** A second way to the server of a share, which a test can cut as a failing network does. */
+/** A second way to the server of a share, which a test can hold up or cut as a bad network does. */
 async function openNetwork(hostLink: string) {
   const link = new URL(hostLink)
   const hostPort = Number(link.port)
@@ -83,6 +83,10 @@ async function openNetwork(hostLink: string) {
   }
   return {
     link: link.href,
+    /** Keeps what the host sends until the host ends the connection. Then all of it arrives at once. */
+    hold() {
+      for (const guest of guests) guest.cork()
+    },
     cut,
     restore() {
       isCut = false

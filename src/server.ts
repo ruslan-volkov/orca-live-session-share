@@ -4,6 +4,8 @@ import { createServer, ServerResponse } from 'node:http'
 import type { IncomingMessage } from 'node:http'
 import type { AddressInfo, Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
+import { createKeyPair } from './seal.ts'
+import type { Seal } from './seal.ts'
 import type { EndReason, HostMessage, Share } from './share.ts'
 import { PROOF_HEADER } from './tunnel.ts'
 import type { Origin } from './tunnel.ts'
@@ -14,16 +16,19 @@ const HELLO_TIMEOUT_MS = 5_000
 const PING_INTERVAL_MS = 25_000
 /**
  * The guest page's field holds a suggestion of 500 UTF-16 units, and JSON writes one unit as six
- * bytes at most. 500 characters of any script take 2000 bytes.
+ * bytes at most. 500 characters of any script take 2000 bytes. The seal adds 28.
  */
 const MAX_GUEST_MESSAGE_BYTES = 4096
 const NONCE_PLACEHOLDER = /__NONCE__/g
 
+export type GuestConnection = { socket: WebSocketConnection; seal: Seal }
+
 /** How `Share` reaches guests over the connections this server hands to it. */
 export const guestIo = {
-  send: (conn: WebSocketConnection, message: HostMessage) => conn.send(JSON.stringify(message)),
-  close: (conn: WebSocketConnection, reason: EndReason | 'protocol') =>
-    conn.close(reason === 'protocol' ? CLOSE_CODE.policyViolation : CLOSE_CODE.normal),
+  send: ({ socket, seal }: GuestConnection, message: HostMessage) =>
+    socket.send(seal.seal(JSON.stringify(message))),
+  close: ({ socket }: GuestConnection, reason: EndReason | 'protocol') =>
+    socket.close(reason === 'protocol' ? CLOSE_CODE.policyViolation : CLOSE_CODE.normal),
 }
 
 function respond(
@@ -63,15 +68,15 @@ function clientOf(request: IncomingMessage, countryHeader: string | null) {
   }
 }
 
-/** The HTTP and WebSocket server of one share. Its token lives and dies with it. */
+/** The HTTP and WebSocket server of one share. Its token and its keys live and die with it. */
 export function createShareServer({
   share,
   page,
   countryHeader = () => null,
   timers = globalThis,
 }: {
-  share: Share<WebSocketConnection>
-  /** HTML of the guest page. */
+  share: Share<GuestConnection>
+  /** HTML of the guest page, with a place for the public key of the share. */
   page: string
   /**
    * The request header that says where a guest is, in lower case, or null when a guest could have
@@ -84,7 +89,9 @@ export function createShareServer({
   const expectedToken = Buffer.from(token)
   const probePath = `/${randomBytes(16).toString('hex')}`
   const proof = randomBytes(16).toString('hex')
-  const connections = new Set<WebSocketConnection>()
+  const keys = createKeyPair()
+  const pageWithKey = page.replace('__HOST_KEY__', keys.publicKey.toString('base64'))
+  const connections = new Set<GuestConnection>()
   const server = createServer(handleRequest)
   server.on('upgrade', handleUpgrade)
 
@@ -92,26 +99,29 @@ export function createShareServer({
   let pinger: ReturnType<typeof setInterval> | undefined
   let accepting = true
 
-  /** The path a request with a valid token asks for, or null. */
-  function authorizedPath(request: IncomingMessage) {
+  /** The URL of a request with a valid token, or null. */
+  function authorizedUrl(request: IncomingMessage) {
     const url = URL.parse(request.url ?? '', 'http://localhost')
     const given = Buffer.from(url?.searchParams.get('k') ?? '')
     const valid = given.length === expectedToken.length && timingSafeEqual(given, expectedToken)
-    return accepting && valid ? url?.pathname : null
+    return accepting && valid ? url : null
   }
 
   function handleRequest(request: IncomingMessage, response: ServerResponse) {
     if (accepting && request.url === probePath) response.setHeader(PROOF_HEADER, proof)
-    if (authorizedPath(request) === '/' && request.method === 'GET') {
-      respond(response, 200, 'text/html', page)
+    if (authorizedUrl(request)?.pathname === '/' && request.method === 'GET') {
+      respond(response, 200, 'text/html', pageWithKey)
     } else {
       respondNotFound(response)
     }
   }
 
   function handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer) {
-    const accept = authorizedPath(request) === '/ws' ? handshakeAccept(request) : null
-    if (accept === null) return refuseUpgrade(request, socket as Socket)
+    const url = authorizedUrl(request)
+    const accept = url?.pathname === '/ws' ? handshakeAccept(request) : null
+    const guestKey = Buffer.from(url?.searchParams.get('g') ?? '', 'base64url')
+    const seal = accept && keys.agree(guestKey)
+    if (!accept || !seal) return refuseUpgrade(request, socket as Socket)
 
     socket.write(
       'HTTP/1.1 101 Switching Protocols\r\n' +
@@ -122,16 +132,20 @@ export function createShareServer({
     if (head.length > 0) socket.unshift(head)
 
     const helloTimer = timers.setTimeout(() => share.helloExpired(conn), HELLO_TIMEOUT_MS)
-    const conn = new WebSocketConnection(socket, {
-      maxMessageBytes: MAX_GUEST_MESSAGE_BYTES,
-      timers,
-      onText: (text) => share.received(conn, text),
-      onClose: () => {
-        timers.clearTimeout(helloTimer)
-        connections.delete(conn)
-        share.disconnected(conn)
-      },
-    })
+    const conn: GuestConnection = {
+      seal,
+      socket: new WebSocketConnection(socket, {
+        maxMessageBytes: MAX_GUEST_MESSAGE_BYTES,
+        timers,
+        // `Share` closes the connection for an empty text, as for any that it cannot parse.
+        onMessage: (sealed) => share.received(conn, seal.open(sealed) ?? ''),
+        onClose: () => {
+          timers.clearTimeout(helloTimer)
+          connections.delete(conn)
+          share.disconnected(conn)
+        },
+      }),
+    }
     connections.add(conn)
     share.connected(conn, clientOf(request, countryHeader()))
   }
@@ -156,7 +170,7 @@ export function createShareServer({
       // A connection the system fails to accept costs one guest a retry, not the whole share.
       server.on('error', () => {})
       pinger = timers.setInterval(() => {
-        for (const conn of connections) conn.ping()
+        for (const { socket } of connections) socket.ping()
       }, PING_INTERVAL_MS)
       const { port } = server.address() as AddressInfo
       return { port, probePath, proof }
@@ -169,7 +183,7 @@ export function createShareServer({
       timers.clearInterval(pinger)
       const closed = new Promise((resolve) => server.close(resolve))
       server.closeAllConnections()
-      for (const conn of connections) conn.close(CLOSE_CODE.normal)
+      for (const { socket } of connections) socket.close(CLOSE_CODE.normal)
       await closed
     },
   }

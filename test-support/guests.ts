@@ -1,6 +1,7 @@
 import { once } from 'node:events'
 import http from 'node:http'
 import net from 'node:net'
+import { createKeyPair } from '../src/seal.ts'
 import type { HostMessage } from '../src/share.ts'
 
 const TIMEOUT_MS = 3_000
@@ -29,11 +30,21 @@ function inbox<T>() {
 
 export const guestId = (n: number) => n.toString(16).padStart(32, '0')
 
-export const socketUrl = (link: string | URL) => {
+/** The address of the socket, for a guest with this public key. */
+export const socketUrl = (link: string | URL, publicKey = createKeyPair().publicKey) => {
   const url = new URL(link)
   url.protocol = 'ws:'
   url.pathname = '/ws'
+  url.searchParams.set('g', publicKey.toString('base64url'))
   return url.href
+}
+
+/** Agrees on a key with the host, whose public key is in the page that the link opens. */
+export async function agreeWithHost(link: string) {
+  const page = await (await fetch(link)).text()
+  const [, hostKey] = page.match(/atob\('([^']+)'\)/)!
+  const { publicKey, agree } = createKeyPair()
+  return { url: socketUrl(link, publicKey), seal: agree(Buffer.from(hostKey, 'base64'))! }
 }
 
 /** Opens a browser-like WebSocket. Says hello when `id` is given. */
@@ -41,15 +52,23 @@ export async function openGuest(
   link: string,
   { id, name, headers = {} }: { id?: string; name?: string; headers?: Record<string, string> } = {},
 ) {
+  const { url, seal } = await agreeWithHost(link)
   // @ts-expect-error The WebSocket of Node.js takes headers, and the DOM types do not know that.
-  const socket = new WebSocket(socketUrl(link), { headers })
+  const socket = new WebSocket(url, { headers })
+  socket.binaryType = 'arraybuffer'
   const messages = inbox<HostMessage>()
   const closed = new Promise<CloseEvent>((resolve) => socket.addEventListener('close', resolve))
-  socket.addEventListener('message', ({ data }) => messages.put(JSON.parse(data)))
+  socket.addEventListener('message', ({ data }) =>
+    messages.put(JSON.parse(seal.open(Buffer.from(data))!)),
+  )
+  const sendBytes = (bytes: Buffer) => socket.send(new Uint8Array(bytes))
+  const send = (text: string) => sendBytes(seal.seal(text))
   await withTimeout(once(socket, 'open'), 'the WebSocket to open')
-  if (id) socket.send(JSON.stringify({ t: 'hello', guest: id, name }))
+  if (id) send(JSON.stringify({ t: 'hello', guest: id, name }))
   return {
-    send: (data: string) => socket.send(data),
+    seal,
+    send,
+    sendBytes,
     next: () => messages.take('a message'),
     unread: messages.items,
     closed: () => withTimeout(closed, 'the WebSocket to close'),
@@ -61,9 +80,9 @@ export async function openGuest(
 }
 
 /** The status of an upgrade request: 101 or the refusal. */
-export function upgradeStatus(url: string | URL, headers: Record<string, string> = {}) {
+export function upgradeStatus(address: string | URL, headers: Record<string, string> = {}) {
   return new Promise<number | undefined>((resolve, reject) => {
-    const request = http.get(url, {
+    const request = http.get(Object.assign(new URL(address), { protocol: 'http:' }), {
       headers: {
         Connection: 'Upgrade',
         Upgrade: 'websocket',
@@ -106,7 +125,8 @@ export type RawFrame = { opcode: number; payload: Buffer }
 
 /** A WebSocket client that shows every frame and answers nothing by itself. */
 export async function openRawGuest(link: string) {
-  const url = new URL(socketUrl(link))
+  const agreed = await agreeWithHost(link)
+  const url = new URL(agreed.url)
   const socket = net.connect(Number(url.port), url.hostname)
   const frames = inbox<Handshake | RawFrame>()
   const closed = new Promise((resolve) => socket.on('close', resolve))
@@ -146,6 +166,7 @@ export async function openRawGuest(link: string) {
   const { status } = (await frames.take('the handshake')) as Handshake
   if (status !== '101') throw new Error(`handshake refused with ${status}`)
   return {
+    seal: agreed.seal,
     socket,
     write: (bytes: Buffer) => socket.write(bytes),
     next: () => frames.take('a frame') as Promise<RawFrame>,

@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test'
-import type { Locator, Page } from '@playwright/test'
+import type { Locator, Page, WebSocketRoute } from '@playwright/test'
 import { test } from './host.ts'
 import type { Host } from './host.ts'
 
@@ -144,6 +144,78 @@ test('a guest who loses the connection is told so, then watches on without askin
   await expect(terminalOf(page)).toHaveText('$ back')
 })
 
+test('each connection of a guest has a key of its own', async ({ page, host, network }) => {
+  const keys: (string | null)[] = []
+  page.on('websocket', (socket) => keys.push(new URL(socket.url()).searchParams.get('g')))
+  await watch(page, host, { link: network.link })
+  network.cut()
+  await expect(statusOf(page)).toHaveText('Connection lost. Reconnecting')
+  network.restore()
+  await expect(statusOf(page)).toHaveText('Live, read-only')
+  expect(keys.length).toBeGreaterThan(1)
+  expect(new Set(keys).size).toBe(keys.length)
+})
+
+/** Makes encryption take a millisecond for each byte, so that a short message could pass a long one. */
+const slowDownCrypto = (page: Page) =>
+  page.addInitScript(() => {
+    for (const name of ['encrypt', 'decrypt'] as const) {
+      const run = SubtleCrypto.prototype[name]
+      SubtleCrypto.prototype[name] = async function (algorithm, key, data) {
+        await new Promise((resolve) => setTimeout(resolve, data.byteLength))
+        return run.call(this, algorithm, key, data)
+      }
+    }
+  })
+
+test('a share that ends right after a burst of screens says so, and the page stays there', async ({
+  page,
+  context,
+  host,
+  network,
+}) => {
+  const other = await context.newPage()
+  let connections = 0
+  page.on('websocket', () => connections++)
+  await slowDownCrypto(page)
+  await watch(page, host, { name: 'Ana', link: network.link })
+  await watch(other, host, { name: 'Bo' })
+
+  network.hold()
+  for (const line of ['one', 'two', 'three']) {
+    host.print(line, '-'.repeat(200))
+    await expect(terminalOf(other)).toContainText(line)
+  }
+  await host.stop()
+  await expect(page.getByText('The host stopped sharing.')).toBeVisible()
+
+  // Longer than the page waits before it connects again.
+  await page.waitForTimeout(1_500)
+  await expect(statusOf(page)).toHaveText('Ended')
+  await expect(page.getByText('The host stopped sharing.')).toBeVisible()
+  expect(connections).toBe(1)
+})
+
+test('a message that the page cannot open is not shown, and the page connects again', async ({
+  page,
+  host,
+}) => {
+  const sockets: WebSocketRoute[] = []
+  await page.routeWebSocket('**/ws?*', (socket) => {
+    socket.connectToServer()
+    sockets.push(socket)
+  })
+  await watch(page, host)
+  const forged = JSON.stringify({ t: 'screen', lines: ['$ forged'] })
+  for (const message of [forged, Buffer.from(forged)]) {
+    sockets.at(-1)!.send(message)
+    await expect(statusOf(page)).toHaveText('Connection lost. Reconnecting')
+    await expect(terminalOf(page)).toHaveText(FIRST_TEXT)
+    await expect(statusOf(page)).toHaveText('Live, read-only')
+  }
+  expect(sockets).toHaveLength(3)
+})
+
 test('a guest is told that the share may have ended when the host stays away', async ({
   page,
   host,
@@ -199,11 +271,10 @@ test('the newest line stays in view, unless the guest scrolled up', async ({ pag
   await expect.poll(() => visibleEnd(terminal)).toBe('newest')
 })
 
+/** The messages that the page sends, which only the host can read. */
 function messagesFrom(page: Page) {
-  const messages: { t: string; text?: string }[] = []
-  page.on('websocket', (socket) =>
-    socket.on('framesent', ({ payload }) => messages.push(JSON.parse(String(payload)))),
-  )
+  const messages: (string | Buffer)[] = []
+  page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => messages.push(payload)))
   return messages
 }
 
@@ -276,10 +347,7 @@ test('an empty or blank field sends nothing', async ({ page, host }) => {
   await suggestionField(page).fill('now something')
   await sendButton(page).click()
   await expect(page.getByText('The host has your suggestion.')).toBeVisible()
-  expect(messages).toEqual([
-    { t: 'hello', guest: expect.any(String), name: 'Ana' },
-    { t: 'suggest', text: 'now something' },
-  ])
+  expect(messages, 'the hello of Ana and one suggestion').toHaveLength(2)
   expect(await host.suggestions()).toEqual([
     { from: 'Ana', text: 'now something', status: 'pending' },
   ])
@@ -335,7 +403,7 @@ test('a guest who loses the connection cannot send, and keeps what was typed', a
   await expect(sendButton(page)).toBeEnabled()
   await expect(page.getByText('You can send when the connection is back.')).toBeHidden()
   await expect(suggestionField(page)).toHaveValue('half a thought')
-  expect(messages.filter(({ t }) => t === 'suggest')).toEqual([])
+  expect(messages, 'one hello for each connection').toHaveLength(2)
   expect(await host.suggestions()).toEqual([])
 
   await sendButton(page).click()
@@ -368,23 +436,24 @@ test('a suggestion that waits survives a lost connection, and the field stays of
 })
 
 test('a second send before the host answers the first loses no text', async ({ page, host }) => {
+  await slowDownCrypto(page)
   await watch(page, host)
   // Both happen in one task of the page, so the host's answer to the first comes after the second.
   await suggestionField(page).evaluate((field: HTMLInputElement) => {
-    field.value = 'run the tests'
-    field.form!.requestSubmit()
     field.value = 'run the tests, then the linter'
+    field.form!.requestSubmit()
+    field.value = 'run the tests'
     field.form!.requestSubmit()
   })
   await expect(page.getByText('The host has your suggestion.')).toBeVisible()
   expect(await host.suggestions()).toEqual([
-    { from: 'Ana', text: 'run the tests', status: 'pending' },
+    { from: 'Ana', text: 'run the tests, then the linter', status: 'pending' },
   ])
-  await expect(suggestionField(page)).toHaveValue('run the tests, then the linter')
+  await expect(suggestionField(page)).toHaveValue('run the tests')
 
   await host.dismiss('Ana')
   await expect(suggestionField(page)).toBeEditable()
-  await expect(suggestionField(page)).toHaveValue('run the tests, then the linter')
+  await expect(suggestionField(page)).toHaveValue('run the tests')
 })
 
 test('a suggestion from another tab of the same guest leaves the draft in this one', async ({

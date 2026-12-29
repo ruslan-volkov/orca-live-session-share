@@ -117,6 +117,45 @@ const token = new URLSearchParams(location.search).get('k') ?? ''
 const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
 const socketUrl = `${scheme}://${location.host}/ws?k=${encodeURIComponent(token)}`
 
+const HOST_KEY = Uint8Array.from(atob('__HOST_KEY__'), (char) => char.charCodeAt(0))
+const CURVE = { name: 'ECDH', namedCurve: 'P-256' }
+const IV_BYTES = 12
+
+/**
+ * Agrees with the host on a key for one connection, as `src/seal.ts` does, so that the tunnel
+ * service relays messages that it cannot read.
+ */
+async function agreeOnKey() {
+  const { subtle } = crypto
+  const pair = await subtle.generateKey(CURVE, false, ['deriveBits'])
+  const publicKey = new Uint8Array(await subtle.exportKey('raw', pair.publicKey))
+  const hostKey = await subtle.importKey('raw', HOST_KEY, CURVE, false, [])
+  const bits = await subtle.deriveBits({ name: 'ECDH', public: hostKey }, pair.privateKey, 256)
+  const secret = await subtle.importKey('raw', bits, 'HKDF', false, ['deriveKey'])
+  const info = new TextEncoder().encode('live-session-share')
+  const key = await subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(), info },
+    secret,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  )
+  return {
+    publicKey: btoa(String.fromCharCode(...publicKey))
+      .replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', ''),
+    async seal(text) {
+      const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES))
+      const sealed = await subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(text))
+      return new Uint8Array([...iv, ...new Uint8Array(sealed)])
+    },
+    async open(sealed) {
+      const iv = sealed.slice(0, IV_BYTES)
+      const text = await subtle.decrypt({ name: 'AES-GCM', iv }, key, sealed.slice(IV_BYTES))
+      return new TextDecoder().decode(text)
+    },
+  }
+}
+
 function loadGuestId() {
   const saved = sessionStorage.getItem('guest-id')
   if (saved) return saved
@@ -148,20 +187,20 @@ screen.addEventListener('scroll', () => {
 })
 new ResizeObserver(scrollToBottom).observe(screen)
 
-let liveSocket = null
+let liveConnection = null
 let suggestionStatus = null
 let unanswered = null
 
 function showSuggestion() {
   const isPending = suggestionStatus === 'pending'
   suggestionInput.disabled = isPending
-  sendButton.disabled = isPending || !liveSocket
-  const note = liveSocket || isPending ? suggestionStatus : 'offline'
+  sendButton.disabled = isPending || !liveConnection
+  const note = liveConnection || isPending ? suggestionStatus : 'offline'
   suggestionNote.textContent = STRINGS.suggestion[note] ?? ''
 }
 
-function setLiveSocket(socket) {
-  liveSocket = socket
+function setLiveConnection(connection) {
+  liveConnection = connection
   showSuggestion()
 }
 
@@ -171,12 +210,12 @@ const onMessage = {
     notice.textContent = STRINGS.waiting
     showOnly(notice)
   },
-  approved({ terminal }, socket) {
+  approved({ terminal }, connection) {
     setState('live')
     setTitle(terminal.title)
     showOnly(screen)
     suggestionStatus = null
-    setLiveSocket(socket)
+    setLiveConnection(connection)
   },
   screen({ lines }) {
     screen.textContent = lines.join('\n')
@@ -196,25 +235,37 @@ const onMessage = {
   },
 }
 
-function connect(name, failedAttempts = 0) {
+async function connect(name, failedAttempts = 0) {
+  const { publicKey, seal, open } = await agreeOnKey()
   let ended = false
-  const socket = new WebSocket(socketUrl)
-  socket.addEventListener('open', () => {
-    socket.send(JSON.stringify({ t: 'hello', guest: loadGuestId(), name }))
-  })
-  socket.addEventListener('message', ({ data }) => {
-    const message = JSON.parse(data)
+  const socket = new WebSocket(`${socketUrl}&g=${publicKey}`)
+  socket.binaryType = 'arraybuffer'
+
+  // Web Crypto answers later, and not always in the order of the calls. So each step waits for the
+  // one before it. A `close` that overtook `ended` would reconnect to a share that is over.
+  let lastStep = Promise.resolve()
+  const inTurn = (step) => {
+    lastStep = lastStep.then(step).catch((error) => {
+      console.error(error)
+      socket.close()
+    })
+  }
+  const send = (message) => inTurn(async () => socket.send(await seal(JSON.stringify(message))))
+
+  socket.addEventListener('open', () => send({ t: 'hello', guest: loadGuestId(), name }))
+  socket.addEventListener('message', ({ data }) => inTurn(async () => {
+    const message = JSON.parse(await open(data))
     failedAttempts = 0
     ended = message.t === 'ended'
-    onMessage[message.t]?.(message, socket)
-  })
-  socket.addEventListener('close', () => {
-    setLiveSocket(null)
+    onMessage[message.t]?.(message, { send })
+  }))
+  socket.addEventListener('close', () => inTurn(() => {
+    setLiveConnection(null)
     if (ended) return
     setState(failedAttempts < UNREACHABLE_AFTER_ATTEMPTS ? 'offline' : 'unreachable')
     const delay = Math.min(FIRST_RETRY_MS * 2 ** failedAttempts, MAX_RETRY_MS)
     setTimeout(connect, delay * (0.5 + Math.random() / 2), name, failedAttempts + 1)
-  })
+  }))
 }
 
 function join(name) {
@@ -238,8 +289,8 @@ form.addEventListener('submit', (event) => {
 suggestForm.addEventListener('submit', (event) => {
   event.preventDefault()
   const text = suggestionInput.value
-  if (!liveSocket || suggestionStatus === 'pending' || text.trim() === '') return
-  liveSocket.send(JSON.stringify({ t: 'suggest', text }))
+  if (!liveConnection || suggestionStatus === 'pending' || text.trim() === '') return
+  liveConnection.send({ t: 'suggest', text })
   unanswered ??= text
 })
 

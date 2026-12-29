@@ -17,7 +17,6 @@ export const CLOSE_CODE = {
   normal: 1000,
   protocolError: 1002,
   unsupportedData: 1003,
-  invalidText: 1007,
   policyViolation: 1008,
   messageTooBig: 1009,
 }
@@ -102,9 +101,9 @@ export class WebSocketConnection {
   #socket: Duplex
   #timers: Timers
   #maxMessageBytes: number
-  #onText: (text: string) => void
+  #onMessage: (message: Buffer) => void
   #input: Buffer = Buffer.alloc(0)
-  #partialText: Buffer | null = null
+  #partial: Buffer | null = null
   #awaitingPong = false
   #closeTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -114,12 +113,12 @@ export class WebSocketConnection {
     {
       maxMessageBytes,
       timers,
-      onText,
+      onMessage,
       onClose,
     }: {
       maxMessageBytes: number
       timers: Timers
-      onText: (text: string) => void
+      onMessage: (message: Buffer) => void
       /** Called once, when the socket is gone. */
       onClose: () => void
     },
@@ -127,7 +126,7 @@ export class WebSocketConnection {
     this.#socket = socket
     this.#timers = timers
     this.#maxMessageBytes = maxMessageBytes
-    this.#onText = onText
+    this.#onMessage = onMessage
     socket.on('data', (chunk) => this.#receive(chunk))
     socket.on('end', () => this.terminate())
     socket.on('error', () => this.terminate())
@@ -138,8 +137,8 @@ export class WebSocketConnection {
     })
   }
 
-  send(text: string) {
-    if (this.#state === 'open') this.#write(OPCODE.text, Buffer.from(text))
+  send(message: Buffer) {
+    if (this.#state === 'open') this.#write(OPCODE.binary, message)
   }
 
   /** Pings the peer, or drops it when it has been silent since the previous ping. */
@@ -190,29 +189,22 @@ export class WebSocketConnection {
       return
     } else if (opcode === OPCODE.ping) {
       this.#write(OPCODE.pong, payload)
-    } else if (opcode === OPCODE.text || opcode === OPCODE.continuation) {
-      this.#handleText(opcode, final, payload)
+    } else if (opcode === OPCODE.binary || opcode === OPCODE.continuation) {
+      this.#handleMessage(opcode, final, payload)
     } else if (opcode !== OPCODE.pong) {
       throw new FrameError(
-        opcode === OPCODE.binary ? CLOSE_CODE.unsupportedData : CLOSE_CODE.protocolError,
+        opcode === OPCODE.text ? CLOSE_CODE.unsupportedData : CLOSE_CODE.protocolError,
       )
     }
   }
 
-  #handleText(opcode: number, final: boolean, payload: Buffer) {
+  #handleMessage(opcode: number, final: boolean, payload: Buffer) {
     const continues = opcode === OPCODE.continuation
-    if (continues !== (this.#partialText !== null)) throw new FrameError(CLOSE_CODE.protocolError)
-    const message = this.#partialText ? Buffer.concat([this.#partialText, payload]) : payload
+    if (continues !== (this.#partial !== null)) throw new FrameError(CLOSE_CODE.protocolError)
+    const message = this.#partial ? Buffer.concat([this.#partial, payload]) : payload
     if (message.length > this.#maxMessageBytes) throw new FrameError(CLOSE_CODE.messageTooBig)
-    this.#partialText = final ? null : message
-    if (!final) return
-    let text: string
-    try {
-      text = new TextDecoder('utf-8', { fatal: true }).decode(message)
-    } catch {
-      throw new FrameError(CLOSE_CODE.invalidText)
-    }
-    this.#onText(text)
+    this.#partial = final ? null : message
+    if (final) this.#onMessage(message)
   }
 
   #write(opcode: number, payload: Buffer) {
