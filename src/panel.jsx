@@ -118,7 +118,7 @@ function Unsupported() {
 function Install({ view: { tunnel, installError } }) {
   const { version, downloadUrl, downloadBytes } =
     /** @type {Extract<BinaryState, { state: 'missing' }>} */ (tunnel)
-  const [, repository] = downloadUrl.match(/^https:\/\/([^/]+\/[^/]+\/[^/]+)/) ?? []
+  const repository = downloadUrl.split('/').slice(2, 5).join('/')
   return (
     <>
       <Heading level={2}>Set up sharing</Heading>
@@ -131,7 +131,7 @@ function Install({ view: { tunnel, installError } }) {
         items={[
           { label: 'Version', value: version },
           { label: 'Size', value: `${Math.round(downloadBytes / 1e6)} MB` },
-          { label: 'From', value: repository ?? downloadUrl },
+          { label: 'From', value: repository },
         ]}
       />
       {installError && (

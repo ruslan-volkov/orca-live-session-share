@@ -555,7 +555,7 @@ export function createPlugin(
     teardown = server
       .close()
       .then(() => Promise.all(routes.map(({ tunnel }) => tunnel.stop())))
-      .catch((failure) => orca.log(`teardown: ${failure.message}`))
+      .catch((failure) => log(`teardown: ${failure.message}`))
       .then(() => {
         run = null
         share.stopped()
@@ -604,7 +604,7 @@ export function createPlugin(
     try {
       await clipboard.copy(link)
     } catch (/** @type {any} */ error) {
-      orca.log(`clipboard: ${error.message}`)
+      log(`clipboard: ${error.message}`)
       throw codedError(
         'copy_unavailable',
         'Could not copy the link. Select it and copy it yourself.',
