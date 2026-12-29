@@ -1,6 +1,7 @@
 import {
   atom,
   Badge,
+  Box,
   Button,
   Callout,
   EmptyState,
@@ -33,7 +34,7 @@ import type {
 import { describeClient } from './client-description.ts'
 import type { BinaryState } from './cloudflared-binary.ts'
 import type { PluginView } from './protocol.ts'
-import type { GuestView, Phase } from './share.ts'
+import type { GuestView, Phase, Suggestion } from './share.ts'
 
 export type Workspace = OrcaEvents['workspace.changed']['context']
 export type Screen = (props: { view: PluginView }) => OrcaNode
@@ -295,6 +296,10 @@ function FastLinkOffer() {
 function Live({ view: { terminal, link, startedAt, guests, via } }: { view: PluginView }) {
   const waiting = guests.filter(({ status }) => status === 'pending')
   const approved = guests.filter(({ status }) => status === 'approved')
+  // Oldest first, so that a new one does not move those the host is reading.
+  const suggestions = guests
+    .flatMap(({ name, suggestion }) => (suggestion ? [{ ...suggestion, from: name }] : []))
+    .toSorted((a, b) => a.sentAt - b.sentAt)
   return (
     <>
       <Stack gap="xs">
@@ -310,6 +315,7 @@ function Live({ view: { terminal, link, startedAt, guests, via } }: { view: Plug
       {link && <ShareLink link={link} />}
       {via === 'pinggy' && startedAt && <PinggyLimits startedAt={startedAt} />}
       {waiting.length > 0 && <Waiting guests={waiting} />}
+      {suggestions.length > 0 && <Suggestions suggestions={suggestions} />}
       {approved.length > 0 && <Approved guests={approved} />}
       {guests.length === 0 && (
         <Text muted>
@@ -378,6 +384,46 @@ function Waiting({ guests }: { guests: GuestView[] }) {
               </Action>
               <Action size="xs" onPress={() => send('guest.deny', { id: guest.id })}>
                 Deny
+              </Action>
+            </Row>
+          </ListItem>
+        ))}
+      </List>
+    </Stack>
+  )
+}
+
+/**
+ * Each button sends the id of the suggestion it was drawn with, and the worker copies the text of
+ * that id or nothing. Whether one was copied is in the view, so the panel still shows it when Orca
+ * runs it again.
+ */
+function Suggestions({ suggestions }: { suggestions: (Suggestion & { from: string })[] }) {
+  return (
+    <Stack gap="xs">
+      <Heading level={3}>Suggested prompts</Heading>
+      <Text muted size="xs">
+        Guests wrote these. Read each one before you paste it in the terminal.
+      </Text>
+      <List label="Suggested prompts">
+        {suggestions.map(({ id, from, text, sentAt, status }) => (
+          <ListItem key={id}>
+            <Row justify="between">
+              <Text>{from}</Text>
+              {status === 'copied' && <Badge tone="success">Copied</Badge>}
+            </Row>
+            <Box padding="xs" radius="sm" background="muted">
+              <Text>{text}</Text>
+            </Box>
+            <Text muted size="xs">
+              Sent <RelativeTime at={sentAt} />
+            </Text>
+            <Row gap="xs">
+              <Action size="xs" icon="copy" onPress={() => send('suggestion.copy', { id })}>
+                Copy
+              </Action>
+              <Action size="xs" onPress={() => send('suggestion.dismiss', { id })}>
+                Dismiss
               </Action>
             </Row>
           </ListItem>

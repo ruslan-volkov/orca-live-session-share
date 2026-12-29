@@ -32,5 +32,7 @@ export default defineCheck({
   live: scenario(VIEWS.live),
   liveFast: scenario(VIEWS.liveFast),
   liveWithGuests: scenario(VIEWS.guests),
+  liveWithSuggestions: scenario(VIEWS.suggestions),
+  liveWithLongestSuggestion: scenario(VIEWS.longestSuggestion),
   stopping: scenario(VIEWS.stopping),
 })

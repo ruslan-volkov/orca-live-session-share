@@ -4,7 +4,16 @@ import type { MockRequests, TestPanel } from 'orca/testing'
 import * as panelModule from '../src/panel.tsx'
 import type { Workspace } from '../src/panel.tsx'
 import type { PluginView } from '../src/protocol.ts'
-import { AWAY, LINK, VIEWS, WAITING, WATCHING, WORKSPACE } from '../test-support/views.ts'
+import {
+  AWAY,
+  LINK,
+  VIEWS,
+  WAITING,
+  WATCHING,
+  WITH_COPIED_SUGGESTION,
+  WITH_SUGGESTION,
+  WORKSPACE,
+} from '../test-support/views.ts'
 
 type Answer = () => PluginView | Promise<PluginView>
 type Options = MockRequests & { context?: Workspace; locale?: string }
@@ -367,6 +376,106 @@ describe('a live share', () => {
       const name = '**<b>Ana</b>** [x](y)'
       await open({ ...view, guests: [{ ...WAITING, name }] })
       assert.equal(panel.find({ text: name })!.type, 'Text')
+    })
+  })
+
+  describe('with suggestions', () => {
+    const waits = WITH_SUGGESTION
+    const copied = WITH_COPIED_SUGGESTION
+    const view = { ...VIEWS.live, guests: [WAITING, waits, copied] }
+    /** The same guests, with another suggestion in the slot of the first one. */
+    const withSlot = (suggestion: PluginView['guests'][number]['suggestion']) => ({
+      ...view,
+      guests: [WAITING, { ...waits, suggestion }, copied],
+    })
+    /** What a person reads about one suggestion. */
+    const row = ({ id }: { id: string }) => panel.find({ type: 'ListItem', testId: id })
+    const inside = ({ id }: { id: string }, text: string) =>
+      panel
+        .findAll({ type: 'Button', text })
+        .find(({ path }) => path.startsWith(`${row({ id })!.path}/`))
+    const rows = () =>
+      panel
+        .findAll({ type: 'ListItem' })
+        .map(({ key }) => key)
+        .filter((key) => key === waits.suggestion.id || key === copied.suggestion.id)
+    const isMarked = (suggestion: { id: string }) => /Copied/.test(row(suggestion)!.text)
+
+    test('says who suggests what and since when, the oldest first', async () => {
+      await open(view)
+      assert.match(row(waits.suggestion)!.text, /^Bo\s*Run the tests again .* first failure\s*Sent/)
+      assert.match(row(copied.suggestion)!.text, /^Cy\s*Copied\s*git status\s*Sent/)
+      assert.deepEqual(rows(), [copied.suggestion.id, waits.suggestion.id])
+      assert.deepEqual(times().slice(2), [copied.suggestion.sentAt, waits.suggestion.sentAt])
+      assert.deepEqual(
+        panel.findAll({ type: 'Button', text: /^(Copy|Dismiss)$/ }).map(({ text }) => text),
+        ['Copy', 'Dismiss', 'Copy', 'Dismiss'],
+      )
+    })
+
+    test('says that guests wrote them and to read each one before pasting it', async () => {
+      await open(view)
+      assert.ok(shows('Suggested prompts'))
+      assert.ok(shows(/^Guests wrote these\. Read each one before you paste it in the terminal\.$/))
+      await panel.post('share.changed', VIEWS.guests)
+      assert.ok(!shows('Suggested prompts'))
+      assert.ok(!shows(/Guests wrote these/))
+    })
+
+    test('shows the whole text of the longest one', async () => {
+      await open(VIEWS.longestSuggestion)
+      const { text } = VIEWS.longestSuggestion.guests[0].suggestion
+      assert.equal(text.length, 500)
+      assert.equal(panel.find({ text })!.type, 'Text')
+    })
+
+    test('draws a suggestion as the text it is', async () => {
+      const text = '**<b>bold</b>** [x](y) `rm -rf ~` $(whoami)'
+      await open(withSlot({ ...waits.suggestion, text }))
+      assert.equal(panel.find({ text })!.type, 'Text')
+    })
+
+    test('Copy is about the suggestion beside it, which the view then shows as copied', async () => {
+      const answer = withSlot({ ...waits.suggestion, status: 'copied' })
+      await open(view, { 'suggestion.copy': answer })
+      assert.ok(!isMarked(waits.suggestion))
+      await panel.press(inside(waits.suggestion, 'Copy')!)
+      assert.deepEqual(sent(), [['suggestion.copy', { id: waits.suggestion.id }]])
+      assert.match(row(waits.suggestion)!.text, /^Bo\s*Copied/)
+      assert.ok(inside(waits.suggestion, 'Copy'), 'it can be copied again')
+
+      await panel.post('share.changed', view)
+      assert.ok(!isMarked(waits.suggestion), 'the panel keeps no mark itself')
+    })
+
+    test('Dismiss is about the suggestion beside it', async () => {
+      await open(view, { 'suggestion.dismiss': withSlot(null) })
+      await panel.press(inside(copied.suggestion, 'Dismiss')!)
+      assert.deepEqual(sent(), [['suggestion.dismiss', { id: copied.suggestion.id }]])
+      assert.equal(row(waits.suggestion), null)
+      assert.ok(row(copied.suggestion))
+    })
+
+    test('Copy sends the id of what is drawn, also after the guest sent another', async () => {
+      const next = { ...waits.suggestion, id: 'the-next-one', text: 'npm run lint' }
+      await open(view, { 'suggestion.copy': withSlot(next) })
+      await panel.post('share.changed', withSlot(next))
+      assert.equal(row(waits.suggestion), null)
+      assert.match(row(next)!.text, /^Bo\s*npm run lint\s*Sent/)
+      await panel.press(inside(next, 'Copy')!)
+      assert.deepEqual(sent(), [['suggestion.copy', { id: 'the-next-one' }]])
+    })
+
+    test('says so when nothing was copied, and shows nothing as copied', async () => {
+      const gone = 'That suggestion is gone. Nothing was copied.'
+      await open(view, {
+        'suggestion.copy': () => {
+          throw hostError('conflict', gone)
+        },
+      })
+      await panel.press(inside(waits.suggestion, 'Copy')!)
+      assert.deepEqual(callouts(), [['danger', undefined, gone]])
+      assert.ok(!isMarked(waits.suggestion))
     })
   })
 })

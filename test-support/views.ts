@@ -36,6 +36,24 @@ export const WATCHING = {
   suggestion: null,
 } satisfies GuestView
 export const AWAY = { ...WATCHING, id: 'c'.repeat(32), name: 'Cy', connections: 0 }
+export const WITH_SUGGESTION = {
+  ...WATCHING,
+  suggestion: {
+    id: '0d6f1c1e-4a4f-4c58-9b0e-5a2f6f1f3a01',
+    text: 'Run the tests again with --verbose and show me the first failure',
+    sentAt: now - MINUTE / 2,
+    status: 'pending',
+  },
+} satisfies GuestView
+export const WITH_COPIED_SUGGESTION = {
+  ...AWAY,
+  suggestion: {
+    id: '7b0c2f3d-9d0a-4f0e-8a4b-1c2d3e4f5a02',
+    text: 'git status',
+    sentAt: now - 2 * MINUTE,
+    status: 'copied',
+  },
+} satisfies GuestView
 
 const idle = {
   phase: 'idle',
@@ -110,6 +128,16 @@ export const VIEWS = {
     link: `https://${PINGGY_HOSTNAME}/?k=${'0123456789abcdef'.repeat(3)}`,
   },
   guests: { ...live, guests: [WAITING, WATCHING, AWAY] },
+  suggestions: { ...live, guests: [WAITING, WITH_SUGGESTION, WITH_COPIED_SUGGESTION] },
+  longestSuggestion: {
+    ...live,
+    guests: [
+      {
+        ...WITH_SUGGESTION,
+        suggestion: { ...WITH_SUGGESTION.suggestion, text: '/tmp/'.padEnd(500, 'long-path/') },
+      },
+    ],
+  },
   stopping: { ...live, phase: 'stopping', link: null },
 } satisfies Record<string, PluginView>
 
