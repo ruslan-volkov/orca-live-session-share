@@ -123,6 +123,27 @@ export function clientFrame(
 type Handshake = { status: string }
 export type RawFrame = { opcode: number; payload: Buffer }
 
+/** The whole frames at the start of `input`, without their masks, and the bytes after them. */
+export function readFrames(input: Buffer) {
+  const frames: RawFrame[] = []
+  let rest = input
+  while (rest.length >= 2) {
+    const masked = (rest[1] & 0x80) !== 0
+    const short = rest[1] & 0x7f
+    const maskAt = short < 126 ? 2 : short === 126 ? 4 : 10
+    const header = maskAt + (masked ? 4 : 0)
+    if (rest.length < header) break
+    const length =
+      short < 126 ? short : short === 126 ? rest.readUInt16BE(2) : Number(rest.readBigUInt64BE(2))
+    if (rest.length < header + length) break
+    const payload = Buffer.from(rest.subarray(header, header + length))
+    for (let i = 0; masked && i < length; i++) payload[i] ^= rest[maskAt + (i % 4)]
+    frames.push({ opcode: rest[0] & 0x0f, payload })
+    rest = rest.subarray(header + length)
+  }
+  return { frames, rest }
+}
+
 /** A WebSocket client that shows every frame and answers nothing by itself. */
 export async function openRawGuest(link: string) {
   const agreed = await agreeWithHost(link)
@@ -142,20 +163,9 @@ export async function openRawGuest(link: string) {
       frames.put({ status: input.subarray(9, 12).toString() })
       input = input.subarray(end + 4)
     }
-    while (input.length >= 2) {
-      const short = input[1] & 0x7f
-      const header = short < 126 ? 2 : short === 126 ? 4 : 10
-      if (input.length < header) return
-      const length =
-        short < 126
-          ? short
-          : short === 126
-            ? input.readUInt16BE(2)
-            : Number(input.readBigUInt64BE(2))
-      if (input.length < header + length) return
-      frames.put({ opcode: input[0] & 0x0f, payload: input.subarray(header, header + length) })
-      input = input.subarray(header + length)
-    }
+    const read = readFrames(input)
+    input = read.rest
+    for (const frame of read.frames) frames.put(frame)
   })
   await once(socket, 'connect')
   socket.write(

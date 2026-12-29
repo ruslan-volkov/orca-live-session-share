@@ -94,6 +94,41 @@ test('a denied guest stays refused in that tab, and can ask again from a new one
   await askToJoin(newTab, 'Ana')
 })
 
+test('a service that relays the share cannot read what the two sides say', async ({
+  page,
+  host,
+  network,
+}) => {
+  host.print('$ cat plan.md')
+  await page.goto(network.link)
+  await askToJoin(page, 'Anastasia')
+  await host.approve('Anastasia')
+  await expect(page.getByRole('heading')).toHaveText('Fix the bug')
+  await expect(terminalOf(page)).toHaveText('$ cat plan.md')
+  await suggestionField(page).fill('run the linter')
+  await sendButton(page).click()
+  await expect(page.getByText('The host has your suggestion.')).toBeVisible()
+  const guestId = await page.evaluate(() => sessionStorage.getItem('guest-id')!)
+  await host.stop()
+  await expect(page.getByText('The host stopped sharing.')).toBeVisible()
+
+  const { streams, messages } = network.recording()
+  const holds = (relayed: Buffer[], text: string | Buffer) =>
+    relayed.filter((bytes) => bytes.includes(text)).length
+  expect(holds(streams, new URL(host.link).searchParams.get('k')!)).toBeGreaterThan(0)
+  const normalClosure = Buffer.from([1000 >> 8, 1000 & 0xff])
+  expect(
+    messages.filter((message) => message.equals(normalClosure)),
+    'one each way',
+  ).toHaveLength(2)
+
+  for (const secret of ['Anastasia', guestId, 'Fix the bug', 'plan.md', 'run the linter']) {
+    expect(holds([...streams, ...messages], secret), secret).toBe(0)
+  }
+  // The guest page is among the streams, and it names every reason.
+  expect(holds(messages, 'stopped')).toBe(0)
+})
+
 test('a link with a wrong token shows no form to join with', async ({ page, host }) => {
   const link = new URL(host.link)
   link.searchParams.set('k', '0'.repeat(48))

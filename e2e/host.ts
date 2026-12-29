@@ -4,6 +4,7 @@ import type { AddressInfo, Socket } from 'node:net'
 import { pipeline } from 'node:stream'
 import { test as base } from '@playwright/test'
 import { READING_TIME_MS } from '../src/share.ts'
+import { readFrames } from '../test-support/guests.ts'
 import { fakeOrca, loadPlugin, startShare } from '../test-support/orca.ts'
 
 /**
@@ -63,16 +64,27 @@ async function shareTerminal() {
   }
 }
 
-/** A second way to the server of a share, which a test can hold up or cut as a bad network does. */
+/**
+ * A second way to the server of a share. It relays and records every byte, as a tunnel service can,
+ * and a test can hold it up or cut it, as a bad network does.
+ */
 async function openNetwork(hostLink: string) {
   const link = new URL(hostLink)
   const hostPort = Number(link.port)
   const guests = new Set<Socket>()
+  /** What each socket of the relay received. */
+  const received: Buffer[][] = []
   let isCut = false
   const relay = createServer((guest) => {
     if (isCut) return guest.destroy()
     guests.add(guest)
-    pipeline(guest, connect(hostPort, '127.0.0.1'), guest, () => guests.delete(guest))
+    const host = connect(hostPort, '127.0.0.1')
+    for (const socket of [guest, host]) {
+      const chunks: Buffer[] = []
+      received.push(chunks)
+      socket.on('data', (chunk) => chunks.push(chunk))
+    }
+    pipeline(guest, host, guest, () => guests.delete(guest))
   })
   await once(relay.listen(0, '127.0.0.1'), 'listening')
   link.port = String((relay.address() as AddressInfo).port)
@@ -83,6 +95,15 @@ async function openNetwork(hostLink: string) {
   }
   return {
     link: link.href,
+    /** All that was relayed, and the messages in it without the mask that a browser puts on them. */
+    recording() {
+      const streams = received.map((chunks) => Buffer.concat(chunks))
+      const messages = streams
+        .filter((stream) => /^upgrade: websocket/im.test(stream.toString('latin1')))
+        .flatMap((stream) => readFrames(stream.subarray(stream.indexOf('\r\n\r\n') + 4)).frames)
+        .map(({ payload }) => payload)
+      return { streams, messages }
+    },
     /** Keeps what the host sends until the host ends the connection. Then all of it arrives at once. */
     hold() {
       for (const guest of guests) guest.cork()
