@@ -11,6 +11,9 @@ const terminalOf = (page: Page) => page.getByLabel('Shared terminal')
 const nameField = (page: Page) =>
   page.getByRole('textbox', { name: 'Your name, shown to the host' })
 const joinButton = (page: Page) => page.getByRole('button', { name: 'Ask to join' })
+const suggestionField = (page: Page) =>
+  page.getByRole('textbox', { name: 'Suggest a prompt to the host' })
+const sendButton = (page: Page) => page.getByRole('button', { name: 'Send' })
 
 async function askToJoin(page: Page, name = 'Ana') {
   await nameField(page).fill(name)
@@ -170,4 +173,169 @@ test('the newest line stays in view, unless the guest scrolled up', async ({ pag
   await scrollTo('newest')
   await printLines(21, 230)
   await expect.poll(() => visibleEnd(terminal)).toBe('newest')
+})
+
+/** Every message that the page sends to the host from now on, as the host would parse it. */
+function messagesFrom(page: Page) {
+  const messages: { t: string; text?: string }[] = []
+  page.on('websocket', (socket) =>
+    socket.on('framesent', ({ payload }) => messages.push(JSON.parse(String(payload)))),
+  )
+  return messages
+}
+
+test('the form for a suggestion shows only while the guest watches', async ({ page, host }) => {
+  await page.goto(host.link)
+  await expect(nameField(page)).toBeVisible()
+  await expect(suggestionField(page)).toBeHidden()
+  await expect(sendButton(page)).toBeHidden()
+
+  await askToJoin(page, 'Ana')
+  await expect(suggestionField(page)).toBeHidden()
+
+  await host.approve('Ana')
+  await expect(terminalOf(page)).toHaveText(FIRST_TEXT)
+  await expect(suggestionField(page)).toBeVisible()
+  await expect(suggestionField(page)).toBeEditable()
+  await expect(suggestionField(page)).toHaveAttribute('maxlength', '500')
+  await expect(sendButton(page)).toBeEnabled()
+
+  await host.remove('Ana')
+  await expect(statusOf(page)).toHaveText('Ended')
+  await expect(suggestionField(page)).toBeHidden()
+  await expect(sendButton(page)).toBeHidden()
+})
+
+test('a guest suggests a prompt, and is told what the host did with it', async ({ page, host }) => {
+  await watch(page, host)
+  await suggestionField(page).fill('  run the\ttests  ')
+  await suggestionField(page).press('Enter')
+  await expect(page.getByText('The host has your suggestion.')).toBeVisible()
+  await expect(suggestionField(page)).toBeDisabled()
+  await expect(suggestionField(page)).toHaveValue('')
+  await expect(sendButton(page)).toBeDisabled()
+  expect(await host.suggestions()).toEqual([
+    { from: 'Ana', text: 'run the tests', status: 'pending' },
+  ])
+
+  await host.copy('Ana')
+  expect(host.clipboard).toEqual(['run the tests'])
+  await expect(page.getByText('The host copied your suggestion.')).toBeVisible()
+  await expect(suggestionField(page)).toBeEditable()
+  await expect(sendButton(page)).toBeEnabled()
+
+  await suggestionField(page).fill('run the linter')
+  await sendButton(page).click()
+  await expect(page.getByText('The host has your suggestion.')).toBeVisible()
+  expect(await host.suggestions()).toEqual([
+    { from: 'Ana', text: 'run the linter', status: 'pending' },
+  ])
+
+  await host.dismiss('Ana')
+  await expect(page.getByText('The host dismissed your suggestion.')).toBeVisible()
+  await expect(suggestionField(page)).toBeEditable()
+  await expect(sendButton(page)).toBeEnabled()
+  expect(await host.suggestions()).toEqual([])
+  expect(host.clipboard).toEqual(['run the tests'])
+  await expect(statusOf(page)).toHaveText('Live, read-only')
+})
+
+test('an empty or blank field sends nothing', async ({ page, host }) => {
+  const messages = messagesFrom(page)
+  await watch(page, host)
+  await suggestionField(page).press('Enter')
+  await sendButton(page).click()
+  await suggestionField(page).fill('   ')
+  await suggestionField(page).press('Enter')
+  await sendButton(page).click()
+  await expect(suggestionField(page)).toHaveValue('   ')
+
+  await suggestionField(page).fill('now something')
+  await sendButton(page).click()
+  await expect(page.getByText('The host has your suggestion.')).toBeVisible()
+  expect(messages).toEqual([
+    { t: 'hello', guest: expect.any(String), name: 'Ana' },
+    { t: 'suggest', text: 'now something' },
+  ])
+  expect(await host.suggestions()).toEqual([
+    { from: 'Ana', text: 'now something', status: 'pending' },
+  ])
+})
+
+test('a guest who reloads the page finds the suggestion still with the host', async ({
+  page,
+  host,
+}) => {
+  await watch(page, host)
+  await suggestionField(page).fill('run the tests')
+  await sendButton(page).click()
+  await expect(page.getByText('The host has your suggestion.')).toBeVisible()
+
+  await page.reload()
+  await expect(terminalOf(page)).toHaveText(FIRST_TEXT)
+  await expect(page.getByText('The host has your suggestion.')).toBeVisible()
+  await expect(suggestionField(page)).toBeDisabled()
+  await expect(sendButton(page)).toBeDisabled()
+
+  await host.copy('Ana')
+  await expect(page.getByText('The host copied your suggestion.')).toBeVisible()
+  await expect(suggestionField(page)).toBeEditable()
+
+  await page.reload()
+  await expect(page.getByText('The host copied your suggestion.')).toBeVisible()
+  await expect(suggestionField(page)).toBeEditable()
+  await expect(sendButton(page)).toBeEnabled()
+})
+
+test('a guest who loses the connection cannot send, and keeps what was typed', async ({
+  page,
+  host,
+  network,
+}) => {
+  const messages = messagesFrom(page)
+  await watch(page, host, { link: network.link })
+  await suggestionField(page).fill('half a thou')
+  network.cut()
+  await expect(statusOf(page)).toHaveText('Connection lost. Reconnecting')
+  await expect(sendButton(page)).toBeDisabled()
+  await expect(suggestionField(page)).toBeVisible()
+  await expect(suggestionField(page)).toBeEditable()
+  await suggestionField(page).press('End')
+  await suggestionField(page).pressSequentially('ght')
+  await suggestionField(page).press('Enter')
+  await expect(suggestionField(page)).toHaveValue('half a thought')
+
+  network.restore()
+  await expect(statusOf(page)).toHaveText('Live, read-only')
+  await expect(sendButton(page)).toBeEnabled()
+  await expect(suggestionField(page)).toHaveValue('half a thought')
+  expect(messages.filter(({ t }) => t === 'suggest')).toEqual([])
+  expect(await host.suggestions()).toEqual([])
+
+  await sendButton(page).click()
+  await expect(page.getByText('The host has your suggestion.')).toBeVisible()
+  expect(await host.suggestions()).toEqual([
+    { from: 'Ana', text: 'half a thought', status: 'pending' },
+  ])
+})
+
+test('a suggestion that waits survives a lost connection, and the field stays off', async ({
+  page,
+  host,
+  network,
+}) => {
+  await watch(page, host, { link: network.link })
+  await suggestionField(page).fill('run the tests')
+  await sendButton(page).click()
+  await expect(suggestionField(page)).toBeDisabled()
+
+  network.cut()
+  await expect(statusOf(page)).toHaveText('Connection lost. Reconnecting')
+  await expect(suggestionField(page)).toBeDisabled()
+  await host.dismiss('Ana')
+  network.restore()
+  await expect(statusOf(page)).toHaveText('Live, read-only')
+  await expect(suggestionField(page)).toBeEditable()
+  await expect(sendButton(page)).toBeEnabled()
+  await expect(page.getByText('The host has your suggestion.')).toBeHidden()
 })

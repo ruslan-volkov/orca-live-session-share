@@ -26,11 +26,32 @@ async function shareTerminal() {
     await orca.request(`guest.${decision}`, { id: guest.id })
   }
 
+  /** What the panel lists as suggestions. */
+  async function suggestions() {
+    const { guests } = await orca.request('share.view')
+    return guests.flatMap(({ name, suggestion }) =>
+      suggestion ? [{ from: name, text: suggestion.text, status: suggestion.status }] : [],
+    )
+  }
+
+  /** Presses a button beside the suggestion of the guest with this name. */
+  async function press(button: 'copy' | 'dismiss', name: string) {
+    const { guests } = await orca.request('share.view')
+    const id = guests.find((guest) => guest.name === name)?.suggestion?.id
+    if (!id) throw new Error(`The host sees no suggestion from ${name}.`)
+    await orca.request(`suggestion.${button}`, { id })
+  }
+
   return {
     link: link!,
     approve: (name: string) => decide('approve', name),
     deny: (name: string) => decide('deny', name),
     remove: (name: string) => decide('kick', name),
+    suggestions,
+    copy: (name: string) => press('copy', name),
+    dismiss: (name: string) => press('dismiss', name),
+    /** What the host's clipboard received, the oldest first. */
+    clipboard: orca.copied,
     /** Changes what the terminal shows. */
     print(...lines: string[]) {
       orca.screen = lines
