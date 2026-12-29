@@ -17,29 +17,27 @@
  *   `TunnelError` when the tunnel cannot come up or is stopped first.
  * @property {() => Promise<void>} stop
  *   May be called at any time, including while `start` is pending, and more than once.
- * @property {(callback: () => void) => void} onExit
- *   Registers the callback for a tunnel that goes down by itself after `start` resolved.
+ * @property {(callback: (error: TunnelError) => void) => void} onExit
+ *   Registers the callback for a tunnel that goes down by itself after `start` resolved. It gets
+ *   the reason.
  */
 
 export const PROOF_HEADER = 'x-share-proof'
 
-const MESSAGES = {
-  'tunnel-missing': 'cloudflared is missing or was changed. Install it again, then share.',
-  'tunnel-rate-limited': 'Cloudflare refused a new tunnel. Wait a few minutes and try again.',
-  'tunnel-timeout':
-    'Cloudflare did not publish the link within 10 minutes. Try again later, not right away: every attempt opens another tunnel.',
-  'tunnel-wrong-origin':
-    'The link opened something other than this share, so it was not published. Turn off any proxy that changes web traffic and try again.',
-  'tunnel-exited':
-    'cloudflared stopped, so the link does not work. Check your internet connection and share again.',
-  'tunnel-stopped': 'The share was stopped before its link was ready.',
-}
+/**
+ * What went wrong, as far as it changes what the host does next.
+ * @typedef {'tunnel-missing' | 'tunnel-rate-limited' | 'tunnel-timeout' | 'tunnel-wrong-origin'
+ *   | 'tunnel-exited' | 'tunnel-stopped'} TunnelErrorCode
+ */
 
 /** Why a tunnel is down, in words the host can act on. */
 export class TunnelError extends Error {
-  /** @param {keyof typeof MESSAGES} code */
-  constructor(code) {
-    super(MESSAGES[code])
+  /**
+   * @param {TunnelErrorCode} code
+   * @param {string} message
+   */
+  constructor(code, message) {
+    super(message)
     this.code = code
   }
 }

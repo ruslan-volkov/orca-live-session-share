@@ -325,6 +325,16 @@ describe('onExit', () => {
     assert.equal(scene.exits, 1)
   })
 
+  test('says that cloudflared stopped, and what to do', async (t) => {
+    const scene = await setUp(t)
+    const exit = new Promise((resolve) => scene.tunnel.onExit(resolve))
+    await scene.tunnel.start(ORIGIN)
+    process.kill(scene.cloudflared.pid(), 'SIGKILL')
+    const { code, message } = await exit
+    assert.equal(code, 'tunnel-exited')
+    assert.match(message, /^cloudflared stopped.*share again\.$/)
+  })
+
   test('the log says what cloudflared printed last, without any query string', async (t) => {
     const failed = (path) =>
       `2026-12-28T12:30:00Z ERR Request failed error="Unable to reach the origin service" connIndex=0 dest=https://${HOSTNAME}${path} event=0 ip=192.0.2.7 type=http\n`

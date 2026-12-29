@@ -3,7 +3,7 @@ import { promises as dns } from 'node:dns'
 import { request as httpsRequest } from 'node:https'
 
 /**
- * What the name servers of trycloudflare.com know about a hostname.
+ * What name servers know about a hostname.
  * @typedef {{ state: 'found', addresses: string[] }
  *   | { state: 'absent' }
  *   | { state: 'unreachable' }} DnsAnswer
@@ -20,7 +20,7 @@ import { request as httpsRequest } from 'node:https'
 /** @typedef {{ status: number, headers: import('node:http').IncomingHttpHeaders }} ProbeResponse */
 
 /**
- * Cloudflare as a new tunnel sees it.
+ * The public side of a relay, as a new tunnel sees it.
  * @typedef {object} Edge
  * @property {(hostname: string) => Promise<DnsAnswer>} resolve
  * @property {(request: ProbeRequest) => Promise<ProbeResponse | null>} get
@@ -30,6 +30,20 @@ import { request as httpsRequest } from 'node:https'
 const ZONE = 'trycloudflare.com'
 const DNS_LIMITS = { timeout: 1_500, tries: 1 }
 const PROBE_TIMEOUT_MS = 5_000
+
+/**
+ * @param {dns.Resolver} resolver
+ * @param {string} hostname
+ * @returns {Promise<DnsAnswer>}
+ */
+async function ask(resolver, hostname) {
+  try {
+    return { state: 'found', addresses: await resolver.resolve4(hostname) }
+  } catch (/** @type {any} */ error) {
+    const isAnswer = error.code === 'ENOTFOUND' || error.code === 'ENODATA'
+    return { state: isAnswer ? 'absent' : 'unreachable' }
+  }
+}
 
 /** The addresses of two of the zone's name servers. */
 async function zoneNameServers() {
@@ -56,12 +70,7 @@ export function createZoneResolver(findNameServers = zoneNameServers) {
     } catch {
       return { state: 'unreachable' }
     }
-    try {
-      return { state: 'found', addresses: await resolver.resolve4(hostname) }
-    } catch (/** @type {any} */ error) {
-      const isAnswer = error.code === 'ENOTFOUND' || error.code === 'ENODATA'
-      return { state: isAnswer ? 'absent' : 'unreachable' }
-    }
+    return ask(resolver, hostname)
   }
 }
 
@@ -95,4 +104,4 @@ export function getThroughEdge(
 }
 
 /** @returns {Edge} */
-export const createEdge = () => ({ resolve: createZoneResolver(), get: getThroughEdge })
+export const createCloudflareEdge = () => ({ resolve: createZoneResolver(), get: getThroughEdge })

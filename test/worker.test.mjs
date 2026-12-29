@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { describe, test } from 'node:test'
 import { createCloudflaredBinary } from '../src/cloudflared-binary.mjs'
+import { TunnelError } from '../src/tunnel.mjs'
 import activate, { deactivate } from '../src/worker.mjs'
 import {
   fakeCloudflared,
@@ -220,11 +221,12 @@ describe('a share that breaks', () => {
     const { orca, link } = await liveShare(t, { createTunnel: () => tunnel.api })
     const guest = await openGuest(link, { id: guestId(1) })
     await guest.next()
-    tunnel.exit()
+    const error = { code: 'tunnel-exited', message: 'The link closed. Share again.' }
+    tunnel.exit(new TunnelError(error.code, error.message))
     assert.deepEqual(await guest.next(), { t: 'ended', reason: 'error' })
     const view = await hostView(orca, ({ phase }) => phase === 'idle')
-    assert.equal(view.lastError.code, 'tunnel-exited')
-    tunnel.exit()
+    assert.deepEqual(view.lastError, error)
+    tunnel.exit(new TunnelError(error.code, error.message))
     assert.equal((await orca.request('share.view')).phase, 'idle')
   })
 

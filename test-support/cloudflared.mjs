@@ -55,7 +55,8 @@ folder=$(dirname "$0")
 env > "$folder/env"
 printf '%s\\n' "$@" > "$folder/arguments"
 echo $$ > "$folder/pid.new" && mv "$folder/pid.new" "$folder/pid"
-cat "$folder/output" >&2
+cat "$folder/stdout"
+cat "$folder/stderr" >&2
 . "$folder/after"
 `
 
@@ -70,42 +71,54 @@ function sharedScript() {
   if (scriptPath) return scriptPath
   const folder = mkdtempSync(join(tmpdir(), 'lss-script-'))
   process.on('exit', () => rmSync(folder, { recursive: true, force: true }))
-  scriptPath = join(folder, 'cloudflared')
+  scriptPath = join(folder, 'program')
   writeFileSync(scriptPath, SCRIPT, { mode: 0o755 })
   return scriptPath
 }
 
 /**
- * An executable that prints `output` as cloudflared does, then runs `then` in the shell.
+ * An executable called `name` that prints `stdout` and `stderr`, then runs `then` in the shell.
  * `folder` is in the command line of its watchdog, and of nothing else once `then` runs `exec`.
  */
-export async function fakeCloudflared(
+export async function fakeProgram(
   t,
-  { output = OUTPUT.requesting + OUTPUT.created, then = 'exec sleep 60', ignoresTerm = false } = {},
+  { name, stdout = '', stderr = '', then, ignoresTerm = false },
 ) {
   const folder = await temporaryFolder(t)
-  const path = join(folder, 'cloudflared')
-  const file = (name) => join(folder, name)
-  await writeFile(file('output'), output)
+  const file = (part) => join(folder, part)
+  const path = file(name)
+  await writeFile(file('stdout'), stdout)
+  await writeFile(file('stderr'), stderr)
   await writeFile(file('before'), ignoresTerm ? "trap '' TERM" : '')
   await writeFile(file('after'), then)
   await symlink(sharedScript(), path)
   const fake = {
     path,
     folder,
-    binary: { check: async () => ({ state: 'ready', version: '2026.12.2', path }) },
     wasStarted: () => existsSync(file('pid')),
     pid: () => Number(readFileSync(file('pid'), 'utf8')),
     isRunning: () => isRunning(fake.pid()),
     arguments: () => readFileSync(file('arguments'), 'utf8').trimEnd().split('\n'),
     environment: () => readFileSync(file('env'), 'utf8'),
-    /** The address given with `--url`. */
-    origin: () => fake.arguments().at(-1),
   }
   t.after(() => {
     if (fake.wasStarted() && fake.isRunning()) process.kill(fake.pid(), 'SIGKILL')
   })
   return fake
+}
+
+/** A fake that prints `output` as cloudflared does. */
+export async function fakeCloudflared(
+  t,
+  { output = OUTPUT.requesting + OUTPUT.created, then = 'exec sleep 60', ignoresTerm } = {},
+) {
+  const fake = await fakeProgram(t, { name: 'cloudflared', stderr: output, then, ignoresTerm })
+  return {
+    ...fake,
+    binary: { check: async () => ({ state: 'ready', version: '2026.12.2', path: fake.path }) },
+    /** The address given with `--url`. */
+    origin: () => fake.arguments().at(-1),
+  }
 }
 
 export function isRunning(pid) {
@@ -117,7 +130,7 @@ export function isRunning(pid) {
   }
 }
 
-/** Cloudflare's side: DNS says what `dns` holds, and `respond` answers every probe. */
+/** The relay's side: DNS says what `dns` holds, and `respond` answers every probe. */
 export function fakeEdge(respond) {
   const edge = {
     dns: { state: 'found', addresses: ['192.0.2.1', '192.0.2.2'] },
@@ -136,13 +149,13 @@ export function fakeEdge(respond) {
   return edge
 }
 
-/** An edge that forwards each probe to the address `cloudflared` was started with. */
-export const forwardingEdge = (cloudflared) =>
+/** An edge that forwards each probe to the address the fake `program` was started with. */
+export const forwardingEdge = (program) =>
   fakeEdge(
     ({ path }) =>
       new Promise((resolve, reject) => {
         http
-          .get(cloudflared.origin() + path, (response) => {
+          .get(program.origin() + path, (response) => {
             response.resume()
             resolve({ status: response.statusCode, headers: response.headers })
           })

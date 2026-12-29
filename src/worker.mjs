@@ -386,7 +386,7 @@ export function createPlugin(
       const code = error instanceof TunnelError ? error.code : 'start-failed'
       if (run === mine) stop('error', { code, message: error.message })
     }
-    tunnel.onExit(() => fail(new TunnelError('tunnel-exited')))
+    tunnel.onExit(fail)
 
     try {
       const origin = await server.listen()
