@@ -644,7 +644,7 @@ describe('a suggestion', () => {
       const read = await send(orca, guest, 'run the tests')
       await assert.rejects(orca.request('suggestion.copy', { id: read.id }), {
         code: 'action_failed',
-        message: 'Could not copy the suggestion. Select it and copy it yourself.',
+        message: 'Could not copy the suggestion. No copy program worked on this computer.',
       })
       assert.deepEqual(await shown(orca), read)
       assert.deepEqual(guest.unread, [])

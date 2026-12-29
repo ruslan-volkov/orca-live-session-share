@@ -303,16 +303,13 @@ export function createPlugin(
     return withTunnel(share.view)
   }
 
-  /** Rejects with what the panel shows. The log gets the reason and never the text. */
-  async function copy(text: string, what: string) {
+  /** Rejects with `refusal`, which the panel shows. The log gets the reason and never the text. */
+  async function copy(text: string, refusal: string) {
     try {
       await clipboard.copy(text)
     } catch (error: any) {
       log(`clipboard: ${error.message}`)
-      throw codedError(
-        'action_failed',
-        `Could not copy the ${what}. Select it and copy it yourself.`,
-      )
+      throw codedError('action_failed', refusal)
     }
   }
 
@@ -484,7 +481,7 @@ export function createPlugin(
   orca.panels.handle('share.copyLink', async () => {
     const { link } = share.view
     if (!link) throw codedError('conflict', 'There is no link to copy.')
-    await copy(link, 'link')
+    await copy(link, 'Could not copy the link. Select it and copy it yourself.')
     return currentView()
   })
   /**
@@ -496,7 +493,10 @@ export function createPlugin(
    */
   orca.panels.handle('suggestion.copy', async (input) => {
     const id = parseId(input)
-    await copy(share.textToCopy(id), 'suggestion')
+    await copy(
+      share.textToCopy(id),
+      'Could not copy the suggestion. No copy program worked on this computer.',
+    )
     share.copied(id)
     return currentView()
   })
