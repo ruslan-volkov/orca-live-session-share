@@ -32,10 +32,7 @@ type Options = CloudflaredOptions & { dns?: DnsAnswer; respond?: Respond }
 
 type Scene = Awaited<ReturnType<typeof setUp>>
 
-async function setUp(
-  t: TestContext,
-  { dns, respond = () => OURS, ...executable }: Options = {},
-) {
+async function setUp(t: TestContext, { dns, respond = () => OURS, ...executable }: Options = {}) {
   const cloudflared = await fakeCloudflared(t, executable)
   const timers = manualTimers()
   const edge = fakeEdge(respond)
@@ -178,7 +175,7 @@ describe('start', () => {
     await tunnel.stop()
     const steps = [/checking/, /starting/, /address/, /probing/, /: up/, /stopped/]
     assert.equal(logs.length, steps.length)
-    steps.forEach((step, i) => assert.match(logs[i], step))
+    for (const [i, step] of steps.entries()) assert.match(logs[i], step)
   })
 })
 
@@ -204,7 +201,10 @@ describe('a start that fails stops cloudflared and says why', () => {
     assert.ok(scene.cloudflared.isRunning())
     await scene.timers.advance(1)
     await assert.rejects(starting, { code: 'tunnel-timeout', message: /within 10 minutes.*later/ })
-    assert.ok(scene.logs.some((line) => /resolving.*tunnel-timeout/.test(line)), 'says what was slow')
+    assert.ok(
+      scene.logs.some((line) => /resolving.*tunnel-timeout/.test(line)),
+      'says what was slow',
+    )
     await scene.gone()
     assert.equal(scene.exits, 0)
   })

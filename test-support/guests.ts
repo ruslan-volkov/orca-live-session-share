@@ -127,7 +127,11 @@ export async function openRawGuest(link: string) {
       const header = short < 126 ? 2 : short === 126 ? 4 : 10
       if (input.length < header) return
       const length =
-        short < 126 ? short : short === 126 ? input.readUInt16BE(2) : Number(input.readBigUInt64BE(2))
+        short < 126
+          ? short
+          : short === 126
+            ? input.readUInt16BE(2)
+            : Number(input.readBigUInt64BE(2))
       if (input.length < header + length) return
       frames.put({ opcode: input[0] & 0x0f, payload: input.subarray(header, header + length) })
       input = input.subarray(header + length)

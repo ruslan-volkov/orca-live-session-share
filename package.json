@@ -3,9 +3,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p .",
+    "lint": "biome ci --error-on-warnings .",
+    "format": "biome format --write ."
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.12",
     "@types/node": "^24.0.0",
     "typescript": "^7.1.2"
   }

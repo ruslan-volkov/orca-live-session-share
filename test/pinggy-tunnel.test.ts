@@ -25,10 +25,7 @@ type Options = SshOptions & { dns?: DnsAnswer; respond?: Respond }
 type Scene = Awaited<ReturnType<typeof setUp>>
 
 /** After each test, whatever it did, the log has nothing that identifies the host. */
-async function setUp(
-  t: TestContext,
-  { dns, respond = () => OURS, ...executable }: Options = {},
-) {
+async function setUp(t: TestContext, { dns, respond = () => OURS, ...executable }: Options = {}) {
   const program = await fakeSsh(t, executable)
   const timers = manualTimers()
   const edge = fakeEdge(respond)
@@ -208,7 +205,10 @@ describe('a start that fails says why and leaves no ssh', () => {
     const scene = await setUp(t, { stdout: '', stderr: OUTPUT.refused, then: 'exit 255' })
     const { code, message } = await failureOf(scene, scene.tunnel.start(ORIGIN))
     assert.equal(code, 'tunnel-exited')
-    assert.match(message, /Pinggy ended before the link was ready.*Check your internet connection\.$/)
+    assert.match(
+      message,
+      /Pinggy ended before the link was ready.*Check your internet connection\.$/,
+    )
     assert.match(scene.logs.at(-1) as string, /port 443: Connection refused/)
   })
 

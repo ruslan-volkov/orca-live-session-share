@@ -99,9 +99,11 @@ Orca removes the types when it loads a file and does not check them. To check th
 
 ```sh
 orca plugin types .      # writes Orca's typings to .orca/types
-npm install              # installs TypeScript and the Node.js typings
+npm install              # installs TypeScript, Biome, and the Node.js typings
 npm run typecheck
 ```
+
+To check the format and the lint rules with [Biome](https://biomejs.dev), run `npm run lint`. To correct the format, run `npm run format`.
 
 `orca plugin inspect .` refuses a folder that has `node_modules` in it, so move that folder away before you run it. Orca skips `node_modules` when it loads a development folder.
 

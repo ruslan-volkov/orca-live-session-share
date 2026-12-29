@@ -11,7 +11,8 @@ import { temporaryFolder, until } from '../test-support/cloudflared.ts'
 import { manualTimers } from '../test-support/timers.ts'
 
 const EXECUTABLE = Buffer.from('#!/bin/sh\necho "this is cloudflared"\n')
-const PATTERN_URL = /^https:\/\/github\.com\/cloudflare\/cloudflared\/releases\/download\/2026\.12\.2\//
+const PATTERN_URL =
+  /^https:\/\/github\.com\/cloudflare\/cloudflared\/releases\/download\/2026\.12\.2\//
 const FAILED = { code: 'tunnel_install_failed' }
 
 /** `fetch`, with what an install passes to it. */

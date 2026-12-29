@@ -54,7 +54,11 @@ const GUEST_PAGE = readFileSync(new URL('../guest/index.html', import.meta.url),
  * for development.
  */
 const TUNNELS: Record<TunnelName, TunnelKind> = {
-  cloudflared: { needsBinary: true, countryHeader: 'cf-ipcountry', create: createCloudflaredTunnel },
+  cloudflared: {
+    needsBinary: true,
+    countryHeader: 'cf-ipcountry',
+    create: createCloudflaredTunnel,
+  },
   pinggy: { needsBinary: false, countryHeader: null, create: createPinggyTunnel },
   local: { needsBinary: false, countryHeader: null, create: createLocalTunnel },
 }
@@ -181,7 +185,10 @@ function createJoinNotifier(orca: OrcaWorkerApi, timers: Timers) {
   function show(waiting: GuestView[], terminalTitle: string | undefined) {
     const notification =
       waiting.length === 1
-        ? { title: 'A guest asks to join', body: `${waiting[0].name} wants to watch "${terminalTitle}".` }
+        ? {
+            title: 'A guest asks to join',
+            body: `${waiting[0].name} wants to watch "${terminalTitle}".`,
+          }
         : {
             title: 'Guests ask to join',
             body: `${waiting.length} guests are waiting to watch "${terminalTitle}".`,

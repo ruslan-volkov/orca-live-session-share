@@ -67,7 +67,10 @@ describe('token', () => {
   for (const [title, change] of [
     ['no token', () => null],
     ['an empty token', () => ''],
-    ['a wrong token of the right length', (token) => token.replace(/^./, (c) => (c === '0' ? '1' : '0'))],
+    [
+      'a wrong token of the right length',
+      (token) => token.replace(/^./, (c) => (c === '0' ? '1' : '0')),
+    ],
     ['a token of another length', (token) => token.slice(1)],
     ['a token with the right character count but more bytes', (token) => `é${token.slice(1)}`],
   ] satisfies [string, (token: string) => string | null][]) {
@@ -147,7 +150,10 @@ describe('responses', () => {
       assert.ok(policy.includes("connect-src 'self'"))
       const html = await response.text()
       const tags = html.match(/<(script|style|link|img|iframe)\b[^>]*>/g)
-      assert.deepEqual(tags, [`<style nonce="${nonce}">`, `<script type="module" nonce="${nonce}">`])
+      assert.deepEqual(tags, [
+        `<style nonce="${nonce}">`,
+        `<script type="module" nonce="${nonce}">`,
+      ])
       nonces.push(nonce)
     }
     assert.notEqual(nonces[0], nonces[1])

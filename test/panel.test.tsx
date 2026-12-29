@@ -258,7 +258,10 @@ describe('the link through Pinggy', () => {
     const places = ['several minutes', fastLink.message, 'can read it', 'Get a link now']
     const positions = places.map((place) => drawn.indexOf(place))
     assert.ok(positions[0] >= 0)
-    assert.deepEqual(positions, positions.toSorted((a, b) => a - b))
+    assert.deepEqual(
+      positions,
+      positions.toSorted((a, b) => a - b),
+    )
 
     await panel.press(button('Get a link now')!)
     assert.deepEqual(sent(), [['share.useFastLink']])
@@ -271,7 +274,10 @@ describe('the link through Pinggy', () => {
     await open({ ...VIEWS.liveFast, startedAt }, { locale: 'en-GB' })
     const [[tone, title, text], ...others] = callouts()
     assert.deepEqual([tone, title, others], ['warning', 'This link goes through Pinggy', []])
-    assert.match(text, /warning page, which shows your public IP address\. +The link stops at 15:25\.$/)
+    assert.match(
+      text,
+      /warning page, which shows your public IP address\. +The link stops at 15:25\.$/,
+    )
     assert.equal(panel.valueOf({ type: 'Input' }), VIEWS.liveFast.link)
     await panel.post('share.changed', VIEWS.live)
     assert.deepEqual(callouts(), [], 'a Cloudflare link has none of this')
