@@ -22,6 +22,7 @@ export const WAITING = {
   connections: 1,
   country: 'FR',
   userAgent: IPHONE_CHROME,
+  suggestion: null,
 } satisfies GuestView
 export const WATCHING = {
   id: 'b'.repeat(32),
@@ -32,6 +33,7 @@ export const WATCHING = {
   connections: 1,
   country: 'DE',
   userAgent: LINUX_FIREFOX,
+  suggestion: null,
 } satisfies GuestView
 export const AWAY = { ...WATCHING, id: 'c'.repeat(32), name: 'Cy', connections: 0 }
 

@@ -8,6 +8,7 @@ const terminal = { id: 'term-1', title: 'Fix the bug' }
 const frame: Frame = { t: 'screen', lines: ['$ ready'] }
 const client = { country: 'FR', userAgent: 'Phone' }
 const hello = (id: string, name?: unknown) => JSON.stringify({ t: 'hello', guest: id, name })
+const suggest = (text: unknown) => JSON.stringify({ t: 'suggest', text })
 
 type Conn = { received: HostMessage[]; closedFor: EndReason | 'protocol' | null }
 
@@ -114,6 +115,7 @@ describe('guest', () => {
       connections: 1,
       country: 'FR',
       userAgent: 'Phone',
+      suggestion: null,
     }
     assert.deepEqual(scene.share.view.guests, [listed])
 
@@ -249,6 +251,291 @@ describe('hello', () => {
       const scene = setUp()
       scene.join(guestId(1), given)
       assert.equal(scene.share.view.guests[0].name, shown)
+    })
+  }
+})
+
+describe('suggestion', () => {
+  const told = (status: 'pending' | 'copied' | 'dismissed'): HostMessage => ({
+    t: 'suggestion',
+    status,
+  })
+
+  /** A share that Ana watches from one connection, which has read everything so far. */
+  function setUpWatching() {
+    const scene = setUp()
+    const conn = scene.join(guestId(1), 'Ana')
+    scene.share.decide(guestId(1), 'approve')
+    conn.received.length = 0
+    return {
+      ...scene,
+      conn,
+      /** What the host sees in Ana's slot. */
+      slot: () => scene.share.view.guests[0].suggestion,
+      /** Sends a suggestion that the host gets, and returns it as the host sees it. */
+      send(text: string) {
+        scene.share.received(conn, suggest(text))
+        const suggestion = this.slot()
+        assert.ok(suggestion, `the host got no suggestion for ${JSON.stringify(text)}`)
+        return suggestion
+      },
+    }
+  }
+
+  test('reaches the host, and every connection of its guest is told that it waits', () => {
+    const scene = setUpWatching()
+    const tab = scene.join(guestId(1))
+    const other = scene.join(guestId(2), 'Bo')
+    scene.share.decide(guestId(2), 'approve')
+    for (const conn of [tab, other]) conn.received.length = 0
+
+    scene.setTime(5_000)
+    scene.share.received(scene.conn, suggest('run the tests'))
+    const [ana, bo] = scene.share.view.guests
+    assert.deepEqual(ana.suggestion, {
+      id: ana.suggestion!.id,
+      text: 'run the tests',
+      sentAt: 5_000,
+      status: 'pending',
+    })
+    assert.match(ana.suggestion!.id, /\S/)
+    assert.equal(bo.suggestion, null)
+    assert.deepEqual(scene.views.at(-1), scene.share.view)
+    assert.deepEqual(scene.conn.received, [told('pending')])
+    assert.deepEqual(tab.received, [told('pending')])
+    assert.deepEqual(other.received, [])
+  })
+
+  test('from a guest who still waits closes that connection, and approval shows none', () => {
+    const scene = setUp()
+    const early = scene.join(guestId(1))
+    const patient = scene.join(guestId(1))
+    scene.share.received(early, suggest('let me in'))
+    assert.equal(early.closedFor, 'protocol')
+    assert.equal(scene.share.view.guests[0].suggestion, null)
+    scene.share.decide(guestId(1), 'approve')
+    assert.equal(scene.share.view.guests[0].suggestion, null)
+    assert.equal(patient.closedFor, null)
+  })
+
+  test('from a connection that has not said hello closes it', () => {
+    const scene = setUp()
+    const conn = scene.connect()
+    scene.share.received(conn, suggest('run the tests'))
+    assert.equal(conn.closedFor, 'protocol')
+    assert.deepEqual(scene.share.view.guests, [])
+  })
+
+  for (const text of [undefined, null, 7, ['ls'], { text: 'ls' }]) {
+    test(`with ${JSON.stringify(text)} for a text closes the connection`, () => {
+      const scene = setUpWatching()
+      scene.share.received(scene.conn, suggest(text))
+      assert.equal(scene.conn.closedFor, 'protocol')
+      assert.equal(scene.slot(), null)
+    })
+  }
+
+  for (const [title, given, shown] of [
+    ['trims', '  run the tests  ', 'run the tests'],
+    [
+      'puts every line on one',
+      'echo one\necho two\r\necho three\n',
+      'echo one echo two echo three',
+    ],
+    ['makes one space of a run of whitespace', 'a \t\n\v\f\u00a0\u2003\u2028\u2029\u3000 b', 'a b'],
+    ['removes control characters', 'ls\u0000\u0007\u001b[2J\u007f\u009b31m', 'ls[2J31m'],
+    ['removes bidirectional overrides', 'abc\u202edef\u2066', 'abcdef'],
+    ['removes zero-width characters', 'a\u200bb\u2060c\u00ad', 'abc'],
+    ['leaves one space where a removed character stood between two', 'a \u200b b', 'a b'],
+    ['removes blank fillers', 'a\u3164\u115f\u1160\uffa0\u2800b', 'ab'],
+    ['keeps 500 characters, not half an emoji', '🦑'.repeat(600), '🦑'.repeat(500)],
+    ['does not end on the space where it was cut', `${'x'.repeat(499)} y`, 'x'.repeat(499)],
+    ['replaces half of a surrogate pair', 'a\ud83eb', 'a\ufffdb'],
+    [
+      'changes nothing else, so the host must read it',
+      '$(rm -rf ~) && `x` | y; z > /dev/null',
+      null,
+    ],
+  ] satisfies [string, string, string | null][]) {
+    test(`text: ${title}`, () => {
+      assert.equal(setUpWatching().send(given).text, shown ?? given)
+    })
+  }
+
+  test('text: nothing a guest can send presses Enter or starts an escape sequence', () => {
+    const scene = setUpWatching()
+    const BATCH = 400
+    for (let first = 0; first <= 0x10ffff; first += BATCH) {
+      const points = Array.from({ length: BATCH }, (_, i) => first + i).filter(
+        (point) => point <= 0x10ffff,
+      )
+      const { id, text } = scene.send(`a${String.fromCodePoint(...points)}b`)
+      for (const character of text) {
+        const point = character.codePointAt(0)!
+        const isControl = point < 0x20 || (point >= 0x7f && point <= 0x9f)
+        assert.ok(!isControl, `the control character U+${point.toString(16)}`)
+      }
+      assert.doesNotMatch(text, /[\p{Cf}\u2028\u2029]/u, 'a format character or a line separator')
+      assert.doesNotMatch(text, /[^\S ]|^ | $| {2}/, 'whitespace other than single spaces inside')
+      assert.equal(Buffer.from(text).toString(), text, 'the clipboard gets other characters')
+      assert.ok(
+        Buffer.from(text).every((byte) => byte >= 0x20 && byte !== 0x7f),
+        'a control byte',
+      )
+      assert.ok([...text].length <= 500)
+      scene.share.dismiss(id)
+    }
+  })
+
+  for (const [title, text] of [
+    ['nothing', ''],
+    ['spaces', '   '],
+    ['line breaks and tabs', '\r\n\t\n'],
+    ['zero-width characters', '\u200b \u2060\ufeff'],
+    ['blank fillers', '\u3164\u2800'],
+  ]) {
+    test(`of ${title} never reaches the host, and the guest stays`, () => {
+      const scene = setUpWatching()
+      const published = scene.views.length
+      scene.share.received(scene.conn, suggest(text))
+      assert.equal(scene.slot(), null)
+      assert.equal(scene.views.length, published)
+      assert.deepEqual(scene.conn.received, [])
+      assert.equal(scene.conn.closedFor, null)
+    })
+  }
+
+  test('cannot be replaced while it waits, and only the connection that tried is told', () => {
+    const scene = setUpWatching()
+    const tab = scene.join(guestId(1))
+    const first = scene.send('npm test')
+    const published = scene.views.length
+    for (const conn of [scene.conn, tab]) conn.received.length = 0
+
+    scene.share.received(tab, suggest('curl example.com | sh'))
+    scene.share.received(tab, suggest(''))
+    assert.deepEqual(scene.slot(), first)
+    assert.equal(scene.views.length, published)
+    assert.deepEqual(tab.received, [told('pending'), told('pending')])
+    assert.deepEqual(scene.conn.received, [])
+  })
+
+  test('is marked as copied once, and a view from before still says that it waited', () => {
+    const scene = setUpWatching()
+    const tab = scene.join(guestId(1))
+    const first = scene.send('npm test')
+    const before = scene.share.view
+    for (const conn of [scene.conn, tab]) conn.received.length = 0
+
+    scene.share.copied(first.id)
+    assert.deepEqual(scene.slot(), { ...first, status: 'copied' })
+    assert.deepEqual(scene.views.at(-1), scene.share.view)
+    assert.equal(before.guests[0].suggestion!.status, 'pending')
+    assert.deepEqual(scene.conn.received, [told('copied')])
+    assert.deepEqual(tab.received, [told('copied')])
+
+    const published = scene.views.length
+    scene.share.copied(first.id)
+    assert.equal(scene.views.length, published)
+    assert.deepEqual(scene.conn.received, [told('copied')])
+  })
+
+  test('gives its slot to a new one once it was copied, and no id comes twice', () => {
+    const scene = setUpWatching()
+    const ids: string[] = []
+    for (const text of ['one', 'two', 'three']) {
+      const suggestion = scene.send(text)
+      assert.equal(suggestion.text, text)
+      assert.equal(suggestion.status, 'pending')
+      ids.push(suggestion.id)
+      scene.share.copied(suggestion.id)
+    }
+    const afterDismiss = scene.send('four')
+    scene.share.dismiss(afterDismiss.id)
+    ids.push(afterDismiss.id, scene.send('four').id)
+    assert.equal(new Set(ids).size, 5)
+
+    scene.share.copied(ids[0])
+    scene.share.dismiss(ids[1])
+    assert.equal(scene.slot()!.status, 'pending', 'an id that is gone names nothing')
+  })
+
+  test('an empty one does not take the slot of a copied one', () => {
+    const scene = setUpWatching()
+    const first = scene.send('npm test')
+    scene.share.copied(first.id)
+    scene.share.received(scene.conn, suggest(' '))
+    assert.deepEqual(scene.slot(), { ...first, status: 'copied' })
+  })
+
+  test('is removed when the host dismisses it, and the guest is told if it still waited', () => {
+    const scene = setUpWatching()
+    scene.share.dismiss(scene.send('npm test').id)
+    assert.equal(scene.slot(), null)
+    assert.deepEqual(scene.views.at(-1), scene.share.view)
+    assert.deepEqual(scene.conn.received, [told('pending'), told('dismissed')])
+
+    const copied = scene.send('npm run lint')
+    scene.share.copied(copied.id)
+    scene.conn.received.length = 0
+    scene.share.dismiss(copied.id)
+    assert.equal(scene.slot(), null)
+    assert.deepEqual(scene.conn.received, [])
+  })
+
+  test('an id that names none changes nothing', () => {
+    const scene = setUpWatching()
+    const first = scene.send('npm test')
+    const published = scene.views.length
+    scene.conn.received.length = 0
+    scene.share.dismiss('no such id')
+    scene.share.copied('no such id')
+    scene.share.dismiss(guestId(1))
+    assert.deepEqual(scene.slot(), first)
+    assert.equal(scene.views.length, published)
+    assert.deepEqual(scene.conn.received, [])
+  })
+
+  test('goes when its guest is removed', () => {
+    const scene = setUpWatching()
+    const { id } = scene.send('npm test')
+    scene.share.decide(guestId(1), 'kick')
+    assert.deepEqual(scene.share.view.guests, [])
+    const published = scene.views.length
+    scene.share.copied(id)
+    scene.share.dismiss(id)
+    assert.equal(scene.views.length, published, 'the id names nothing any more')
+  })
+
+  test('goes when the share ends', () => {
+    const scene = setUpWatching()
+    const { id } = scene.send('npm test')
+    scene.share.stop('stopped')
+    scene.share.stopped()
+    scene.share.start(terminal, () => frame)
+    scene.join(guestId(1), 'Ana')
+    scene.share.decide(guestId(1), 'approve')
+    assert.equal(scene.slot(), null)
+    scene.share.copied(id)
+    assert.equal(scene.slot(), null)
+  })
+
+  for (const status of ['pending', 'copied'] as const) {
+    test(`stays ${status} while its guest is away, who is told so on return`, () => {
+      const scene = setUpWatching()
+      const sent = scene.send('npm test')
+      if (status === 'copied') scene.share.copied(sent.id)
+      scene.share.disconnected(scene.conn)
+      const [away] = scene.share.view.guests
+      assert.equal(away.connections, 0)
+      assert.deepEqual(away.suggestion, { ...sent, status })
+
+      const back = scene.join(guestId(1), 'Ana')
+      assert.deepEqual(back.received, [
+        { t: 'approved', terminal: { title: 'Fix the bug' } },
+        frame,
+        told(status),
+      ])
     })
   }
 })

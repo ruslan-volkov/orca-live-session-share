@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 export type Phase = 'idle' | 'starting' | 'live' | 'stopping'
 export type PhaseEvent = 'start' | 'ready' | 'stop' | 'stopped'
 export type GuestStatus = 'unknown' | 'pending' | 'approved' | 'denied' | 'kicked'
@@ -9,10 +11,23 @@ export type Terminal = { id: string; title: string }
 /** What a guest's screen shows. A streaming source adds its own members to this union. */
 export type Frame = { t: 'screen'; lines: string[] }
 
+/**
+ * A prompt that a guest wrote for the host to copy. Its text never changes and no other suggestion
+ * gets its id, so the id names the text that the host read beside it. It is replaced, never
+ * changed in place, so a view that the host already has keeps what it said.
+ */
+export type Suggestion = Readonly<{
+  id: string
+  text: string
+  sentAt: number
+  status: 'pending' | 'copied'
+}>
+
 export type HostMessage =
   | { t: 'pending' }
   | { t: 'approved'; terminal: { title: string } }
   | Frame
+  | { t: 'suggestion'; status: Suggestion['status'] | 'dismissed' }
   | { t: 'ended'; reason: EndReason }
 
 /** One guest socket. `Share` only compares it by identity and hands it back to `io`. */
@@ -27,6 +42,8 @@ export type Guest = {
   requestedAt: number
   approvedAt: number | null
   client: Client
+  /** The guest's one slot. Only an approved guest has a suggestion in it. */
+  suggestion: Suggestion | null
 }
 
 export type HostView = {
@@ -50,6 +67,7 @@ export type GuestView = {
   connections: number
   country: string | null
   userAgent: string | null
+  suggestion: Suggestion | null
 }
 
 export type ShareIo<C extends Connection = Connection> = {
@@ -61,6 +79,7 @@ export type ShareIo<C extends Connection = Connection> = {
 const MAX_GUESTS = 20
 const MAX_CONNECTIONS_PER_GUEST = 4
 const MAX_NAME_LENGTH = 32
+const MAX_SUGGESTION_LENGTH = 500
 const DEFAULT_NAME = 'Guest'
 
 const PHASE_TRANSITIONS: Record<Phase, Partial<Record<PhaseEvent, Phase>>> = {
@@ -80,28 +99,55 @@ const GUEST_TRANSITIONS: Record<GuestStatus, Partial<Record<GuestEvent, GuestSta
 
 /**
  * Control characters, line separators and format characters such as bidirectional overrides, any
- * of which would let a name disguise the approval prompt the host reads. Format characters and
- * blank fillers are invisible too, so a name made only of them would show as empty.
+ * of which would let a guest's text disguise what the host reads. Format characters and blank
+ * fillers are invisible too, so a text made only of them would show as empty.
  */
-const UNSAFE_IN_NAME = /[\p{Cc}\p{Cf}\u2028\u2029\u115f\u1160\u2800\u3164\uffa0]/gu
+const UNSAFE_IN_TEXT = /[\p{Cc}\p{Cf}\u2028\u2029\u115f\u1160\u2800\u3164\uffa0]/gu
+
+/** The first `length` characters, and never half of one. */
+const cut = (text: string, length: number) => [...text].slice(0, length).join('').trimEnd()
 
 function cleanName(name: unknown) {
   if (typeof name !== 'string') return DEFAULT_NAME
-  const visible = name.replace(UNSAFE_IN_NAME, '').trim()
-  return [...visible].slice(0, MAX_NAME_LENGTH).join('').trimEnd() || DEFAULT_NAME
+  const visible = name.replace(UNSAFE_IN_TEXT, '').trim()
+  return cut(visible, MAX_NAME_LENGTH) || DEFAULT_NAME
 }
 
-/** The only message a guest may send, or null for anything else. */
-function parseHello(text: string) {
-  let message: { t?: unknown; guest?: unknown; name?: unknown } | null
+/**
+ * One line that the host can paste in a terminal after reading it. A line break would press Enter
+ * there and a control character could start an escape sequence, so whitespace becomes spaces
+ * before the unsafe characters go. Half of a surrogate pair cannot be written as bytes, so the
+ * clipboard would not get what the panel shows. An empty result means no suggestion.
+ */
+function cleanSuggestion(text: string) {
+  const line = text
+    .toWellFormed()
+    .replace(/\s+/g, ' ')
+    .replace(UNSAFE_IN_TEXT, '')
+    .replace(/ {2,}/g, ' ')
+    .trim()
+  return cut(line, MAX_SUGGESTION_LENGTH)
+}
+
+type Hello = { t: 'hello'; id: string; name: string }
+type GuestMessage = Hello | { t: 'suggest'; text: string }
+
+/** One of the messages a guest may send, cleaned, or null for anything else. */
+function parseGuestMessage(text: string): GuestMessage | null {
+  let message: { t?: unknown; guest?: unknown; name?: unknown; text?: unknown } | null
   try {
     message = JSON.parse(text)
   } catch {
     return null
   }
-  if (message?.t !== 'hello') return null
-  if (typeof message.guest !== 'string' || !/^[0-9a-f]{32}$/.test(message.guest)) return null
-  return { id: message.guest, name: cleanName(message.name) }
+  if (message?.t === 'hello') {
+    if (typeof message.guest !== 'string' || !/^[0-9a-f]{32}$/.test(message.guest)) return null
+    return { t: 'hello', id: message.guest, name: cleanName(message.name) }
+  }
+  if (message?.t === 'suggest' && typeof message.text === 'string') {
+    return { t: 'suggest', text: cleanSuggestion(message.text) }
+  }
+  return null
 }
 
 /** The state of one plugin's share: its phase, its guests and their connections. */
@@ -127,10 +173,10 @@ export class Share<C extends Connection = Connection> {
   get view(): HostView {
     const guests: GuestView[] = []
     for (const guest of this.#guests.values()) {
-      const { id, name, status, requestedAt, approvedAt, client } = guest
+      const { id, name, status, requestedAt, approvedAt, client, suggestion } = guest
       if (status !== 'pending' && status !== 'approved') continue
       const connections = this.#connectionsOf(guest).length
-      guests.push({ id, name, status, requestedAt, approvedAt, connections, ...client })
+      guests.push({ id, name, status, requestedAt, approvedAt, connections, ...client, suggestion })
     }
     return {
       phase: this.#phase,
@@ -188,27 +234,17 @@ export class Share<C extends Connection = Connection> {
     this.#connections.set(conn, { client, guest: null })
   }
 
+  /** A connection says hello once, then may suggest while its guest is approved. */
   received(conn: C, text: string) {
     const connection = this.#connections.get(conn)
     if (!connection) return
-    const hello = connection.guest ? null : parseHello(text)
-    if (!hello) return this.#drop(conn)
-
-    const guest = this.#guests.get(hello.id) ?? {
-      ...hello,
-      status: 'unknown' as GuestStatus,
-      requestedAt: this.#now(),
-      approvedAt: null,
-      client: connection.client,
+    const message = parseGuestMessage(text)
+    const { guest } = connection
+    if (message?.t === 'hello' && !guest) return this.#join(conn, connection, message)
+    if (message?.t === 'suggest' && guest?.status === 'approved') {
+      return this.#suggest(conn, guest, message.text)
     }
-    if (this.#isFullFor(guest)) return this.#end(conn, 'full')
-
-    connection.guest = guest
-    guest.client = connection.client
-    this.#guests.set(guest.id, guest)
-    this.#advance(guest, 'hello')
-    this.#tell(guest, conn)
-    this.#changed()
+    this.#drop(conn)
   }
 
   helloExpired(conn: C) {
@@ -241,6 +277,63 @@ export class Share<C extends Connection = Connection> {
     this.#changed()
   }
 
+  /**
+   * The host's clipboard has the suggestion's text. The guest is told the first time. An id that
+   * names no suggestion changes nothing, so a copy that crosses with the guest's removal is
+   * harmless.
+   */
+  copied(id: string) {
+    const guest = this.#suggesterOf(id)
+    if (guest?.suggestion?.status !== 'pending') return
+    guest.suggestion = { ...guest.suggestion, status: 'copied' }
+    this.#tellSuggestion(guest, 'copied')
+    this.#changed()
+  }
+
+  /** Removes a suggestion. The guest is told only when the host never copied it. */
+  dismiss(id: string) {
+    const guest = this.#suggesterOf(id)
+    if (!guest?.suggestion) return
+    const { status } = guest.suggestion
+    guest.suggestion = null
+    if (status === 'pending') this.#tellSuggestion(guest, 'dismissed')
+    this.#changed()
+  }
+
+  #join(conn: C, connection: { client: Client; guest: Guest | null }, { id, name }: Hello) {
+    const guest = this.#guests.get(id) ?? {
+      id,
+      name,
+      status: 'unknown' as GuestStatus,
+      requestedAt: this.#now(),
+      approvedAt: null,
+      client: connection.client,
+      suggestion: null,
+    }
+    if (this.#isFullFor(guest)) return this.#end(conn, 'full')
+
+    connection.guest = guest
+    guest.client = connection.client
+    this.#guests.set(guest.id, guest)
+    this.#advance(guest, 'hello')
+    this.#tell(guest, conn)
+    this.#changed()
+  }
+
+  /**
+   * Fills the guest's slot, unless the host has not acted yet on what is in it. Then the guest
+   * cannot change what the host reads, and the connection is told that it still waits.
+   */
+  #suggest(conn: C, guest: Guest, text: string) {
+    if (guest.suggestion?.status === 'pending') {
+      return this.#io.send(conn, { t: 'suggestion', status: 'pending' })
+    }
+    if (text === '') return
+    guest.suggestion = { id: randomUUID(), text, sentAt: this.#now(), status: 'pending' }
+    this.#tellSuggestion(guest, 'pending')
+    this.#changed()
+  }
+
   #enter(event: PhaseEvent) {
     const next = PHASE_TRANSITIONS[this.#phase][event]
     if (!next) {
@@ -255,6 +348,7 @@ export class Share<C extends Connection = Connection> {
     const next = GUEST_TRANSITIONS[guest.status][event]
     if (!next) return false
     guest.status = next
+    if (next !== 'approved') guest.suggestion = null
     if (next === 'unknown') this.#guests.delete(guest.id)
     return true
   }
@@ -269,7 +363,18 @@ export class Share<C extends Connection = Connection> {
       this.#io.send(conn, { t: 'approved', terminal: { title: this.#terminal.title } })
       const frame = this.#latestFrame()
       if (frame) this.#io.send(conn, frame)
+      const { suggestion } = guest
+      if (suggestion) this.#io.send(conn, { t: 'suggestion', status: suggestion.status })
     }
+  }
+
+  #tellSuggestion(guest: Guest, status: Suggestion['status'] | 'dismissed') {
+    for (const conn of this.#connectionsOf(guest)) this.#io.send(conn, { t: 'suggestion', status })
+  }
+
+  /** The guest whose slot holds the suggestion with this id. */
+  #suggesterOf(id: string) {
+    return [...this.#guests.values()].find((guest) => guest.suggestion?.id === id)
   }
 
   #isFullFor(guest: Guest) {
