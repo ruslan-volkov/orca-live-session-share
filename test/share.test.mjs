@@ -234,7 +234,11 @@ describe('hello', () => {
     ['removes control characters', 'A\u0000n\u001b[31ma\n', 'An[31ma'],
     ['removes bidirectional overrides', 'Ana\u202egnp', 'Anagnp'],
     ['keeps 32 characters, not half an emoji', '🦑'.repeat(40), '🦑'.repeat(32)],
+    ['removes zero-width characters', 'A\u200bn\u2060a\u00ad', 'Ana'],
+    ['removes the Arabic letter mark', 'Ana\u061c', 'Ana'],
     ['falls back when empty', ' \t ', 'Guest'],
+    ['falls back when only zero-width characters are left', '\u200b\u200d\u2060', 'Guest'],
+    ['falls back when only blank fillers are left', '\u3164\u115f\u1160\uffa0\u2800', 'Guest'],
     ['falls back when missing', undefined, 'Guest'],
     ['falls back when it is not text', { a: 1 }, 'Guest'],
   ]) {
