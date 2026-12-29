@@ -119,6 +119,8 @@ These tests run the plugin's worker on a fake Orca, so they need neither Orca no
 
 `orca plugin inspect .` refuses a folder that has `node_modules` in it, so move that folder away before you run it. Orca skips `node_modules` when it loads a development folder.
 
+The reasons behind the lasting design decisions are in [`docs/adr`](docs/adr).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
