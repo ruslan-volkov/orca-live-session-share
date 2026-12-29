@@ -93,7 +93,7 @@ function cleanName(name: unknown) {
 
 /** The only message a guest may send, or null for anything else. */
 function parseHello(text: string) {
-  let message
+  let message: { t?: unknown; guest?: unknown; name?: unknown } | null
   try {
     message = JSON.parse(text)
   } catch {

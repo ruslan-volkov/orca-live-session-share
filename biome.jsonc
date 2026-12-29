@@ -1,0 +1,58 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "formatter": { "indentStyle": "space", "lineWidth": 100 },
+  "javascript": { "formatter": { "quoteStyle": "single", "semicolons": "asNeeded" } },
+  // Browsers get guest/index.html as it is, so its bytes stay as they were written.
+  "html": { "formatter": { "enabled": false } },
+  // It would pad each row of the README's table to about 300 columns.
+  "markdown": { "formatter": { "enabled": false } },
+  // It sorts imports, whose order is not settled in this repository.
+  "assist": { "enabled": false },
+  "linter": {
+    "rules": {
+      "correctness": { "noUnusedImports": "error", "noUnusedVariables": "error" },
+      // Orca ends the worker, and the share with it, when nothing handles a rejection.
+      "nursery": { "noFloatingPromises": "error" },
+      // Nearly all are `catch (error: any)`, to read the `code` that Node.js and Orca give an error.
+      "suspicious": { "noExplicitAny": "off" }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["test/**", "test-support/**"],
+      "linter": {
+        "rules": {
+          // A wrong `!` fails the test that has it.
+          "style": { "noNonNullAssertion": "off" },
+          "suspicious": {
+            // `then` is what a fake program runs last. It is a string, so `await` ignores it.
+            "noThenProperty": "off",
+            // One test needs a path with a literal `${HOME}`.
+            "noTemplateCurlyInString": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["guest/index.html"],
+      "linter": {
+        "rules": {
+          "a11y": {
+            // The page's script fills in the heading and the label.
+            "useHeadingContent": "off",
+            "noLabelWithoutControl": "off",
+            // The terminal scrolls, so the keyboard must reach it.
+            "noNoninteractiveTabindex": "off",
+            // The button submits its form, which is what a button without a type does.
+            "useButtonType": "off"
+          },
+          // `[hidden]` must win over each rule that sets `display`.
+          "complexity": { "noImportantStyles": "off" },
+          // `100vh` is for browsers that do not know `100dvh`.
+          "suspicious": { "noDuplicateProperties": "off" }
+        }
+      }
+    }
+  ]
+}

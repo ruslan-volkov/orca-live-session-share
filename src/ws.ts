@@ -40,12 +40,16 @@ export function handshakeAccept(request: IncomingMessage) {
     version === '13' &&
     key !== undefined &&
     /^[A-Za-z0-9+/]{22}==$/.test(key)
-  return valid ? createHash('sha1').update(key + HANDSHAKE_GUID).digest('base64') : null
+  return valid
+    ? createHash('sha1')
+        .update(key + HANDSHAKE_GUID)
+        .digest('base64')
+    : null
 }
 
 function encodeFrame(opcode: number, payload: Buffer) {
   const { length } = payload
-  let header
+  let header: Buffer
   if (length < 126) {
     header = Buffer.from([0x80 | opcode, length])
   } else if (length < 65_536) {
@@ -202,7 +206,7 @@ export class WebSocketConnection {
     if (message.length > this.#maxMessageBytes) throw new FrameError(CLOSE_CODE.messageTooBig)
     this.#partialText = final ? null : message
     if (!final) return
-    let text
+    let text: string
     try {
       text = new TextDecoder('utf-8', { fatal: true }).decode(message)
     } catch {

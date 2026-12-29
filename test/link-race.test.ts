@@ -76,3 +76,30 @@ test('a slow tunnel leads to an offer of the fast one, but not once the share st
   await stopping.timers.advance(15_000)
   assert.deepEqual(stopping.fastLinks, [])
 })
+
+test('a slower tunnel that fails to stop does not harm the link, and the teardown reports it', async () => {
+  const links: string[] = []
+  const race = createLinkRace({
+    origin: LISTENING,
+    createTunnel: (via) => ({
+      start: () =>
+        via === 'pinggy'
+          ? Promise.resolve({ publicUrl: 'https://fast.example' })
+          : new Promise(() => {}),
+      stop: async () => {
+        if (via === 'cloudflared') throw new Error('cannot stop cloudflared')
+      },
+      onExit() {},
+    }),
+    canOpenFastLink: () => true,
+    onReady: (publicUrl) => links.push(publicUrl),
+    onFailed: () => assert.fail('the share has a link'),
+    onFastLinkChanged: () => {},
+    timers: manualTimers(),
+  })
+  race.open('cloudflared')
+  race.open('pinggy')
+  await settle()
+  assert.deepEqual(links, ['https://fast.example'])
+  await assert.rejects(race.stop({ after: Promise.resolve() }), /cannot stop cloudflared/)
+})

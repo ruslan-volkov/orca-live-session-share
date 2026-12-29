@@ -122,7 +122,7 @@ export function createRelayTunnel(
     const last = step
     step = 'down'
     life.abort(reason)
-    kill()
+    void kill()
     if (reason.code === 'tunnel-stopped') return log('tunnel: stopped')
     log(`tunnel: down at step "${last}", ${reason.code ?? reason.message}`)
     if (lastOutput.length > 0) log(`tunnel: ${relay.program} said: ${lastOutput.join(' / ')}`)
@@ -135,7 +135,7 @@ export function createRelayTunnel(
         child?.kill('SIGKILL')
         resolve()
       }, KILL_AFTER_MS)
-      childGone.then(() => {
+      void childGone.then(() => {
         timers.clearTimeout(escalation)
         resolve()
       })
@@ -153,7 +153,7 @@ export function createRelayTunnel(
       spawned.on('error', () => resolve())
       spawned.on('close', () => resolve())
     })
-    childGone.then(() => goDown(relay.errors.exited(step, lastOutput)))
+    void childGone.then(() => goDown(relay.errors.exited(step, lastOutput)))
     return new Promise((resolve) => {
       for (const output of [spawned.stdout, spawned.stderr]) {
         if (!output) continue
@@ -231,7 +231,7 @@ export function createRelayTunnel(
 
   return {
     async start(origin) {
-      alarm(relay.startTimeoutMs).then(() => goDown(relay.errors.timeout()))
+      void alarm(relay.startTimeoutMs).then(() => goDown(relay.errors.timeout()))
       try {
         return await bringUp(origin)
       } catch (error: any) {

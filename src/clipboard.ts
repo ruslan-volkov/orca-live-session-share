@@ -17,7 +17,10 @@ const PROGRAMS: Record<string, string[][]> = {
 export function createClipboard({
   platform = process.platform,
   spawn = spawnProcess,
-}: { platform?: string; spawn?: typeof spawnProcess } = {}): Clipboard {
+}: {
+  platform?: string
+  spawn?: typeof spawnProcess
+} = {}): Clipboard {
   /**
    * On Linux a background process keeps serving the clipboard, so this waits for `exit` only and
    * reads no output.

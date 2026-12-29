@@ -38,12 +38,7 @@ import type { GuestView, Phase } from './share.ts'
 export type Workspace = OrcaEvents['workspace.changed']['context']
 export type Screen = (props: { view: PluginView }) => OrcaNode
 export type ScreenName =
-  | 'loading'
-  | 'unsupported'
-  | 'install'
-  | 'installing'
-  | 'pick'
-  | Exclude<Phase, 'idle'>
+  'loading' | 'unsupported' | 'install' | 'installing' | 'pick' | Exclude<Phase, 'idle'>
 
 /**
  * The latest view the worker sent, in an answer or in a post. Orca runs the panel again each time
@@ -93,13 +88,11 @@ export function setup({ subscriptions }: PanelContext) {
     plugin.on('share.changed', receive),
     on('workspace.changed', ({ context }) => set(workspace, context)),
   )
-  send('share.view')
+  void send('share.view')
 }
 
 /** A button that sends a request, so it is off while one is in flight. */
-const Action = (props: ButtonProps) => (
-  <Button {...props} disabled={read(busy) !== null} />
-)
+const Action = (props: ButtonProps) => <Button {...props} disabled={read(busy) !== null} />
 
 function Loading() {
   return read(notice) ? (
@@ -120,8 +113,10 @@ function Unsupported() {
 }
 
 function Install({ view: { tunnel, installError } }: { view: PluginView }) {
-  const { version, downloadUrl, downloadBytes } =
-    tunnel as Extract<BinaryState, { state: 'missing' }>
+  const { version, downloadUrl, downloadBytes } = tunnel as Extract<
+    BinaryState,
+    { state: 'missing' }
+  >
   const repository = downloadUrl.split('/').slice(2, 5).join('/')
   return (
     <>

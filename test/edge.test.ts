@@ -30,7 +30,11 @@ describe('the name servers of the zone', () => {
       const records = answers.map((ip) =>
         Buffer.from([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, ...ip.split('.').map(Number)]),
       )
-      socket.send(Buffer.concat([header, query.subarray(12, questionEnd), ...records]), port, address)
+      socket.send(
+        Buffer.concat([header, query.subarray(12, questionEnd), ...records]),
+        port,
+        address,
+      )
     })
     socket.bind(0, '127.0.0.1')
     await once(socket, 'listening')
@@ -49,10 +53,7 @@ describe('the name servers of the zone', () => {
     dns.reply = []
     assert.deepEqual(await resolve(HOSTNAME), { state: 'absent' })
     dns.reply = ['192.0.2.1', '192.0.2.2']
-    const { state, addresses } = (await resolve(HOSTNAME)) as Extract<
-      DnsAnswer,
-      { state: 'found' }
-    >
+    const { state, addresses } = (await resolve(HOSTNAME)) as Extract<DnsAnswer, { state: 'found' }>
     assert.equal(state, 'found')
     assert.deepEqual(addresses.toSorted(), ['192.0.2.1', '192.0.2.2'])
     assert.equal(lookups, 1)

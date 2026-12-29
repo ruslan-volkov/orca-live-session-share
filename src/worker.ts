@@ -54,7 +54,11 @@ const GUEST_PAGE = readFileSync(new URL('../guest/index.html', import.meta.url),
  * for development.
  */
 const TUNNELS: Record<TunnelName, TunnelKind> = {
-  cloudflared: { needsBinary: true, countryHeader: 'cf-ipcountry', create: createCloudflaredTunnel },
+  cloudflared: {
+    needsBinary: true,
+    countryHeader: 'cf-ipcountry',
+    create: createCloudflaredTunnel,
+  },
   pinggy: { needsBinary: false, countryHeader: null, create: createPinggyTunnel },
   local: { needsBinary: false, countryHeader: null, create: createLocalTunnel },
 }
@@ -138,7 +142,8 @@ function statusOf({ phase, terminal, lastError, guests }: HostView): Status {
 
 /**
  * Keeps the status bar item equal to the latest view, one update at a time. A refused update is
- * sent again, because an item that wrongly says "Not sharing" hides a running share.
+ * sent again, because an item that wrongly says "Not sharing" hides a running share. The result
+ * never rejects: the log gets any other error.
  */
 function createStatusBar(orca: OrcaWorkerApi) {
   let next: HostView | null = null
@@ -181,7 +186,10 @@ function createJoinNotifier(orca: OrcaWorkerApi, timers: Timers) {
   function show(waiting: GuestView[], terminalTitle: string | undefined) {
     const notification =
       waiting.length === 1
-        ? { title: 'A guest asks to join', body: `${waiting[0].name} wants to watch "${terminalTitle}".` }
+        ? {
+            title: 'A guest asks to join',
+            body: `${waiting[0].name} wants to watch "${terminalTitle}".`,
+          }
         : {
             title: 'Guests ask to join',
             body: `${waiting.length} guests are waiting to watch "${terminalTitle}".`,
@@ -266,7 +274,7 @@ export function createPlugin(
   function changed(view: HostView) {
     run?.source.setActive(view.guests.some((g) => g.status === 'approved' && g.connections > 0))
     post(view)
-    showStatus(view)
+    void showStatus(view)
     notifyJoins(view)
   }
 
@@ -450,7 +458,7 @@ export function createPlugin(
   })
 
   // Orca keeps the item's last text until it restarts, even if the worker died while sharing.
-  showStatus(share.view)
+  void showStatus(share.view)
   return { stop }
 }
 

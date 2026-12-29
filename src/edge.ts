@@ -5,9 +5,7 @@ import type { LookupFunction } from 'node:net'
 
 /** What name servers know about a hostname. */
 export type DnsAnswer =
-  | { state: 'found'; addresses: string[] }
-  | { state: 'absent' }
-  | { state: 'unreachable' }
+  { state: 'found'; addresses: string[] } | { state: 'absent' } | { state: 'unreachable' }
 
 export type ProbeRequest = {
   hostname: string
@@ -81,11 +79,22 @@ export function getThroughEdge(
   const lookup: LookupFunction | undefined = addresses
     ? (_hostname, { all }, callback) =>
         all
-          ? callback(null, addresses.map((address) => ({ address, family: 4 })))
+          ? callback(
+              null,
+              addresses.map((address) => ({ address, family: 4 })),
+            )
           : callback(null, addresses[0], 4)
     : undefined
   return new Promise((resolve) => {
-    const options = { hostname, port, path, lookup, signal, agent: false, timeout: PROBE_TIMEOUT_MS }
+    const options = {
+      hostname,
+      port,
+      path,
+      lookup,
+      signal,
+      agent: false,
+      timeout: PROBE_TIMEOUT_MS,
+    }
     const outgoing = request(options, ({ statusCode = 0, headers }) => {
       resolve({ status: statusCode, headers })
       outgoing.destroy()

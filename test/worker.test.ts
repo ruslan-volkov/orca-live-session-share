@@ -248,7 +248,7 @@ describe('start', () => {
     const orca = fakeOrca()
     const tunnel = fakeTunnel()
     let asked = false
-    tunnel.asked.then(() => (asked = true))
+    void tunnel.asked.then(() => (asked = true))
     loadPlugin(orca, { createTunnel: () => tunnel.api })
     const starting = orca.request('share.start', START)
     const stopping = orca.request('share.stop')
@@ -261,7 +261,7 @@ describe('start', () => {
 describe('a share that breaks', () => {
   test('ends with the error when the tunnel goes down', async (t) => {
     const tunnel = fakeTunnel()
-    tunnel.asked.then((port) => tunnel.resolve({ publicUrl: `http://127.0.0.1:${port}` }))
+    void tunnel.asked.then((port) => tunnel.resolve({ publicUrl: `http://127.0.0.1:${port}` }))
     const { orca, link } = await liveShare(t, { createTunnel: () => tunnel.api })
     const guest = await openGuest(link, { id: guestId(1) })
     await guest.next()

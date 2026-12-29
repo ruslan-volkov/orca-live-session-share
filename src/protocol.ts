@@ -13,8 +13,7 @@ export type TunnelName = 'cloudflared' | 'pinggy' | 'local'
  * and the share still waits for another tunnel.
  */
 export type FastLink =
-  | { state: 'none' | 'offered' | 'opening' }
-  | { state: 'failed'; message: string }
+  { state: 'none' | 'offered' | 'opening' } | { state: 'failed'; message: string }
 
 /**
  * What a panel gets. `tunnel` says whether a public link is possible yet, and `installError` why
