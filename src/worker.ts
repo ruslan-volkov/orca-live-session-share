@@ -93,7 +93,7 @@ function parseTunnelName(input: unknown, tunnels: Record<TunnelName, TunnelKind>
   return tunnel as TunnelName
 }
 
-function parseGuestId(input: unknown) {
+function parseId(input: unknown) {
   const { id } = (input ?? {}) as { id?: unknown }
   if (typeof id !== 'string') throw invalidParams('id must be a string.')
   return id
@@ -271,6 +271,19 @@ export function createPlugin(
     return withTunnel(share.view)
   }
 
+  /** Rejects with what the panel shows. The log gets the reason and never the text. */
+  async function copy(text: string, what: string) {
+    try {
+      await clipboard.copy(text)
+    } catch (error: any) {
+      log(`clipboard: ${error.message}`)
+      throw codedError(
+        'action_failed',
+        `Could not copy the ${what}. Select it and copy it yourself.`,
+      )
+    }
+  }
+
   function changed(view: HostView) {
     run?.source.setActive(view.guests.some((g) => g.status === 'approved' && g.connections > 0))
     post(view)
@@ -438,17 +451,31 @@ export function createPlugin(
   orca.panels.handle('share.copyLink', async () => {
     const { link } = share.view
     if (!link) throw codedError('conflict', 'There is no link to copy.')
-    try {
-      await clipboard.copy(link)
-    } catch (error: any) {
-      log(`clipboard: ${error.message}`)
-      throw codedError('action_failed', 'Could not copy the link. Select it and copy it yourself.')
-    }
+    await copy(link, 'link')
+    return currentView()
+  })
+  /**
+   * Copies the text that the view shows under this id, then answers with the suggestion as
+   * `copied`. The text is read before the clipboard is written and the mark goes by id, so a guest
+   * who sends a new suggestion meanwhile changes neither. Rejects with `conflict` when no
+   * suggestion has the id, and with `action_failed` when the clipboard fails. Then nothing changed.
+   */
+  orca.panels.handle('suggestion.copy', async (input) => {
+    const id = parseId(input)
+    const suggestion = share.view.guests.find((guest) => guest.suggestion?.id === id)?.suggestion
+    if (!suggestion) throw codedError('conflict', 'That suggestion is gone. Nothing was copied.')
+    await copy(suggestion.text, 'suggestion')
+    share.copied(id)
+    return currentView()
+  })
+  /** An id that names no suggestion changes nothing. */
+  orca.panels.handle('suggestion.dismiss', async (input) => {
+    share.dismiss(parseId(input))
     return currentView()
   })
   for (const decision of ['approve', 'deny', 'kick'] as const) {
     orca.panels.handle(`guest.${decision}`, async (input) => {
-      share.decide(parseGuestId(input), decision)
+      share.decide(parseId(input), decision)
       return currentView()
     })
   }
