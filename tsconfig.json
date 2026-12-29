@@ -16,5 +16,5 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
   },
-  "include": ["src", "test", "test-support"]
+  "include": ["src", "test", "test-support", "e2e", "playwright.config.ts"]
 }

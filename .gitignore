@@ -1,2 +1,4 @@
 node_modules/
 prototype/
+playwright-report/
+test-results/

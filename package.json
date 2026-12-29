@@ -6,10 +6,12 @@
     "typecheck": "tsc -p .",
     "lint": "biome ci --error-on-warnings .",
     "format": "biome format --write .",
-    "check:deps": "depcruise src --config .dependency-cruiser.cjs --output-type err-long"
+    "check:deps": "depcruise src --config .dependency-cruiser.cjs --output-type err-long",
+    "test:e2e": "playwright test"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",
+    "@playwright/test": "1.66.1",
     "@types/node": "^24.0.0",
     "dependency-cruiser": "18.9.1",
     "typescript": "^7.1.2"
