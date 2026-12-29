@@ -36,8 +36,8 @@ export const socketUrl = (link) => {
 }
 
 /** Opens a browser-like WebSocket. Says hello when `id` is given. */
-export async function openGuest(link, { id, name } = {}) {
-  const socket = new WebSocket(socketUrl(link))
+export async function openGuest(link, { id, name, headers = {} } = {}) {
+  const socket = new WebSocket(socketUrl(link), { headers })
   const messages = inbox()
   const closed = new Promise((resolve) => socket.addEventListener('close', resolve))
   socket.addEventListener('message', ({ data }) => messages.put(JSON.parse(data)))

@@ -27,7 +27,7 @@ export const PROOF_HEADER = 'x-share-proof'
 /**
  * What went wrong, as far as it changes what the host does next.
  * @typedef {'tunnel-missing' | 'tunnel-rate-limited' | 'tunnel-timeout' | 'tunnel-wrong-origin'
- *   | 'tunnel-exited' | 'tunnel-stopped'} TunnelErrorCode
+ *   | 'tunnel-unverified' | 'tunnel-exited' | 'tunnel-stopped'} TunnelErrorCode
  */
 
 /** Why a tunnel is down, in words the host can act on. */

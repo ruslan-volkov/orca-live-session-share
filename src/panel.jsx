@@ -5,6 +5,7 @@ import {
   Button,
   Callout,
   EmptyState,
+  env,
   Heading,
   Input,
   KeyValue,
@@ -45,6 +46,9 @@ const busy = atom(/** @type {string | null} */ (null))
 /** Why the last request was refused. */
 const notice = atom(/** @type {string | null} */ (null))
 const copiedLink = atom(/** @type {string | null} */ (null))
+
+/** How long Pinggy keeps a free tunnel open. */
+const PINGGY_LINK_MS = 60 * 60_000
 
 /** @param {unknown} next A `PluginView`. */
 function receive(next) {
@@ -216,10 +220,20 @@ const Title = (/** @type {import('orca').WithChildren} */ { children }) => (
 )
 
 /** @type {Screen} */
-function Starting({ view: { terminal, requestedAt } }) {
+function Starting({ view }) {
   return (
     <>
-      <Title>{terminal?.title}</Title>
+      <Title>{view.terminal?.title}</Title>
+      {view.via === 'pinggy' ? <OpeningThroughPinggy /> : <OpeningThroughCloudflare view={view} />}
+      <Action onPress={() => send('share.stop')}>Cancel</Action>
+    </>
+  )
+}
+
+/** @type {Screen} */
+function OpeningThroughCloudflare({ view: { requestedAt, fastLinkOffered } }) {
+  return (
+    <>
       <Spinner label="Opening the public link" />
       <Text muted>
         Cloudflare is publishing the link. This usually takes a few seconds. At busy hours it can
@@ -230,13 +244,50 @@ function Starting({ view: { terminal, requestedAt } }) {
           Started <RelativeTime at={requestedAt} />
         </Text>
       )}
-      <Action onPress={() => send('share.stop')}>Cancel</Action>
+      {fastLinkOffered && <FastLinkOffer />}
     </>
   )
 }
 
+const OpeningThroughPinggy = () => (
+  <>
+    <Spinner label="Opening the link through Pinggy" />
+    <Text muted>This takes a few seconds.</Text>
+  </>
+)
+
+/** The host reads what the link costs before the button that opens it. */
+function FastLinkOffer() {
+  return (
+    <Stack gap="sm">
+      <Heading level={3}>Cloudflare is slow right now</Heading>
+      <Text>Pinggy, another tunnel service, can open a link in a few seconds.</Text>
+      <List label="What a Pinggy link costs">
+        <ListItem>
+          <Text>
+            Guests first see a Pinggy warning page, which shows your public IP address. The link
+            contains it too.
+          </Text>
+        </ListItem>
+        <ListItem>
+          <Text>The link stops after 60 minutes.</Text>
+        </ListItem>
+        <ListItem>
+          <Text>Pinggy relays the terminal text and can read it.</Text>
+        </ListItem>
+      </List>
+      <Text muted size="xs">
+        It uses this computer's ssh program. Nothing is installed and no account is needed.
+      </Text>
+      <Action variant="solid" tone="accent" onPress={() => send('share.useFastLink')}>
+        Get a link now
+      </Action>
+    </Stack>
+  )
+}
+
 /** @type {Screen} */
-function Live({ view: { terminal, link, startedAt, guests } }) {
+function Live({ view: { terminal, link, startedAt, guests, via } }) {
   const waiting = guests.filter(({ status }) => status === 'pending')
   const approved = guests.filter(({ status }) => status === 'approved')
   return (
@@ -252,6 +303,7 @@ function Live({ view: { terminal, link, startedAt, guests } }) {
         )}
       </Stack>
       {link && <ShareLink link={link} />}
+      {via === 'pinggy' && startedAt && <PinggyLimits startedAt={startedAt} />}
       {waiting.length > 0 && <Waiting guests={waiting} />}
       {approved.length > 0 && <Approved guests={approved} />}
       {guests.length === 0 && (
@@ -263,6 +315,18 @@ function Live({ view: { terminal, link, startedAt, guests } }) {
         Stop sharing
       </Action>
     </>
+  )
+}
+
+/** @param {{ startedAt: number }} props */
+function PinggyLimits({ startedAt }) {
+  const end = new Date(startedAt + PINGGY_LINK_MS)
+  const time = end.toLocaleTimeString(env.locale, { hour: 'numeric', minute: '2-digit' })
+  return (
+    <Callout tone="warning" title="This link goes through Pinggy">
+      <Text>Guests first see a Pinggy warning page, which shows your public IP address.</Text>
+      <Text>{`The link stops at ${time}.`}</Text>
+    </Callout>
   )
 }
 

@@ -24,7 +24,10 @@ export default defineCheck({
   pickWithoutTerminal: scenario(VIEWS.idle, { ...WORKSPACE, terminals: [] }),
   pickWithoutWorkspace: scenario(VIEWS.idle, null),
   starting: scenario(VIEWS.starting),
+  startingSlowly: scenario(VIEWS.startingSlowly),
+  startingFast: scenario(VIEWS.startingFast),
   live: scenario(VIEWS.live),
+  liveFast: scenario(VIEWS.liveFast),
   liveWithGuests: scenario(VIEWS.guests),
   stopping: scenario(VIEWS.stopping),
 })

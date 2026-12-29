@@ -4,6 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { createClipboard } from './clipboard.mjs'
 import { createCloudflaredBinary } from './cloudflared-binary.mjs'
 import { createCloudflaredTunnel } from './cloudflared-tunnel.mjs'
+import { createPinggyTunnel, isUsable, SYSTEM_SSH } from './pinggy-tunnel.mjs'
 import { createShareServer, guestIo } from './server.mjs'
 import { Share } from './share.mjs'
 import { createPollingSource, createTerminalWatch } from './terminal-source.mjs'
@@ -11,21 +12,39 @@ import { createLocalTunnel, TunnelError } from './tunnel.mjs'
 
 /** @typedef {import('./cloudflared-binary.mjs').BinaryState} BinaryState */
 /** @typedef {import('./cloudflared-binary.mjs').CloudflaredBinary} CloudflaredBinary */
+/** @typedef {import('./pinggy-tunnel.mjs').Ssh} Ssh */
 /** @typedef {import('./share.mjs').HostView} HostView */
 /** @typedef {import('./share.mjs').Terminal} Terminal */
 /** @typedef {import('./tunnel.mjs').Tunnel} Tunnel */
 
+/** @typedef {'cloudflared' | 'pinggy' | 'local'} TunnelName */
+
 /**
  * What a panel gets. `tunnel` says whether a public link is possible yet, and `installError` why
- * the last install of cloudflared failed.
- * @typedef {HostView & { tunnel: BinaryState, installError: string | null }} PluginView
+ * the last install of cloudflared failed. `via` names the tunnel of the current share, and
+ * `fastLinkOffered` says that it is slow and that `share.useFastLink` can replace it.
+ * @typedef {HostView & {
+ *   tunnel: BinaryState,
+ *   installError: string | null,
+ *   via: TunnelName | null,
+ *   fastLinkOffered: boolean,
+ * }} PluginView
  */
 
 /**
- * The adapters of one share.
+ * One tunnel of a share.
+ * @typedef {object} Route
+ * @property {TunnelName} via
+ * @property {Tunnel} tunnel
+ * @property {boolean} fastLinkOffered Whether it was so slow that the host may want another one.
+ */
+
+/**
+ * The adapters of one share, from its start until all of them are closed.
  * @typedef {object} Run
  * @property {ReturnType<typeof createShareServer>} server
- * @property {Tunnel} tunnel
+ * @property {Promise<import('./tunnel.mjs').Origin>} origin
+ * @property {Route[]} routes Every tunnel of this share. Only the last one can change the share.
  * @property {import('./terminal-source.mjs').TerminalSource} source
  * @property {{ stop: () => void }} watch
  */
@@ -33,8 +52,11 @@ import { createLocalTunnel, TunnelError } from './tunnel.mjs'
 /**
  * @typedef {object} TunnelKind
  * @property {boolean} needsBinary
+ * @property {string | null} countryHeader
+ *   The request header that says where a guest is, or null when a guest could have written it.
  * @property {(options: {
  *   binary: CloudflaredBinary,
+ *   ssh: Ssh,
  *   edge: import('./edge.mjs').Edge | undefined,
  *   log: (message: string) => void,
  *   timers: import('./ws.mjs').Timers,
@@ -47,10 +69,17 @@ const NOTIFICATION_INTERVAL_MS = 30_000
 const GUEST_PAGE = readFileSync(new URL('../guest/index.html', import.meta.url), 'utf8')
 
 const DEFAULT_TUNNEL = 'cloudflared'
-/** @type {Record<string, TunnelKind>} `local` is for development. */
+const FAST_TUNNEL = 'pinggy'
+const FAST_LINK_OFFER_MS = 15_000
+/**
+ * Cloudflare overwrites the header that it gives, and Pinggy passes on what a guest sent. `local` is
+ * for development.
+ * @type {Record<TunnelName, TunnelKind>}
+ */
 const TUNNELS = {
-  cloudflared: { needsBinary: true, create: createCloudflaredTunnel },
-  local: { needsBinary: false, create: createLocalTunnel },
+  cloudflared: { needsBinary: true, countryHeader: 'cf-ipcountry', create: createCloudflaredTunnel },
+  pinggy: { needsBinary: false, countryHeader: null, create: createPinggyTunnel },
+  local: { needsBinary: false, countryHeader: null, create: createLocalTunnel },
 }
 
 /** @type {Record<Exclude<BinaryState['state'], 'ready'>, string>} */
@@ -85,14 +114,15 @@ function parseTerminal(input) {
 
 /**
  * @param {any} input
- * @param {Record<string, TunnelKind>} tunnels
+ * @param {Record<TunnelName, TunnelKind>} tunnels
+ * @returns {TunnelName}
  */
-function parseTunnelKind(input, tunnels) {
+function parseTunnelName(input, tunnels) {
   const { tunnel = DEFAULT_TUNNEL } = input
   if (!Object.hasOwn(tunnels, tunnel)) {
     throw invalidParams(`tunnel must be one of ${Object.keys(tunnels).join(', ')}.`)
   }
-  return tunnels[tunnel]
+  return tunnel
 }
 
 /** @param {any} input */
@@ -241,8 +271,9 @@ function createJoinNotifier(orca, timers) {
  * @param {object} [options]
  * @param {CloudflaredBinary} [options.binary]
  * @param {import('./clipboard.mjs').Clipboard} [options.clipboard]
+ * @param {Ssh} [options.ssh]
  * @param {import('./edge.mjs').Edge} [options.edge]
- * @param {Record<string, TunnelKind>} [options.tunnels]
+ * @param {Record<TunnelName, TunnelKind>} [options.tunnels]
  * @param {import('./ws.mjs').Timers} [options.timers]
  */
 export function createPlugin(
@@ -251,6 +282,7 @@ export function createPlugin(
     timers = globalThis,
     binary = createCloudflaredBinary({ log: (message) => orca.log(message), timers }),
     clipboard = createClipboard(),
+    ssh = SYSTEM_SSH,
     edge,
     tunnels = TUNNELS,
   } = {},
@@ -260,21 +292,34 @@ export function createPlugin(
   const notifyJoins = createJoinNotifier(orca, timers)
   const share = new Share({ ...guestIo, changed })
 
-  /** @type {Run | null} The current share, or null when none is starting or live. */
+  /** @type {Run | null} The current share, or null when the phase is `idle`. */
   let run = null
   let teardown = Promise.resolve()
   /** Aborted by each stop, so that a start that is still checking opens nothing. */
   let checks = new AbortController()
 
+  const currentRoute = () => run?.routes.at(-1)
+
+  /**
+   * Whether what happens to this tunnel still matters to the share.
+   * @param {Route} route
+   */
+  const isInUse = (route) => route === currentRoute() && share.view.phase !== 'stopping'
+
   /**
    * @param {HostView} view
    * @returns {PluginView}
    */
-  const withTunnel = (view) => ({
-    ...view,
-    tunnel: binary.state,
-    installError: binary.installError,
-  })
+  function withTunnel(view) {
+    const route = currentRoute()
+    return {
+      ...view,
+      tunnel: binary.state,
+      installError: binary.installError,
+      via: route?.via ?? null,
+      fastLinkOffered: view.phase === 'starting' && route?.fastLinkOffered === true,
+    }
+  }
 
   /** @param {HostView} view */
   const post = (view) => orca.panels.post('share.changed', withTunnel(view))
@@ -354,15 +399,20 @@ export function createPlugin(
   /**
    * Resolves once the share is starting. A stop during the checks cancels the start.
    * @param {Terminal} terminal
-   * @param {TunnelKind} kind
+   * @param {TunnelName} via
    */
-  async function start(terminal, kind) {
+  async function start(terminal, via) {
     const { signal } = checks
-    const workspaceId = await checkStart(terminal, kind)
+    const workspaceId = await checkStart(terminal, tunnels[via])
     if (signal.aborted) return teardown
+    if (run) throw codedError('conflict', `Cannot start a share that is ${share.view.phase}.`)
 
-    const server = createShareServer({ share, page: GUEST_PAGE, timers })
-    const tunnel = kind.create({ binary, edge, log, timers })
+    const server = createShareServer({
+      share,
+      page: GUEST_PAGE,
+      countryHeader: () => tunnels[currentRoute()?.via ?? via].countryHeader,
+      timers,
+    })
     const source = createPollingSource({
       terminalId: terminal.id,
       read: readTerminal,
@@ -370,32 +420,79 @@ export function createPlugin(
       onClosed: ({ message }) => stop('terminal-closed', { code: 'terminal-closed', message }),
       timers,
     })
+    const watch = watchTerminal(terminal, workspaceId)
+    run = { server, origin: server.listen(), routes: [], source, watch }
+    openRoute(run, via)
     share.start(terminal, source.latest)
-    run = { server, tunnel, source, watch: watchTerminal(terminal, workspaceId) }
-    publish(run)
+  }
+
+  /**
+   * Gives the share a tunnel. The one it had, if any, can no longer change the share.
+   * @param {Run} mine
+   * @param {TunnelName} via
+   */
+  function openRoute(mine, via) {
+    const tunnel = tunnels[via].create({ binary, ssh, edge, log, timers })
+    const route = { via, tunnel, fastLinkOffered: false }
+    mine.routes.push(route)
+    publish(mine, route)
   }
 
   /**
    * Brings a starting share to live. Never rejects: a failure ends the share with `lastError`.
    * @param {Run} mine
+   * @param {Route} route
    */
-  async function publish(mine) {
-    const { server, tunnel } = mine
+  async function publish({ server, origin }, route) {
+    const { tunnel, via } = route
     /** @param {any} error */
     const fail = (error) => {
       const code = error instanceof TunnelError ? error.code : 'start-failed'
-      if (run === mine) stop('error', { code, message: error.message })
+      if (isInUse(route)) stop('error', { code, message: error.message })
     }
     tunnel.onExit(fail)
+    const offer =
+      via === DEFAULT_TUNNEL
+        ? timers.setTimeout(() => offerFastLink(route), FAST_LINK_OFFER_MS)
+        : undefined
 
     try {
-      const origin = await server.listen()
-      if (run !== mine) return
-      const { publicUrl } = await tunnel.start(origin)
-      if (run === mine) share.ready(`${publicUrl}/?k=${server.token}`)
+      const where = await origin
+      if (!isInUse(route)) return
+      const { publicUrl } = await tunnel.start(where)
+      if (isInUse(route)) share.ready(`${publicUrl}/?k=${server.token}`)
     } catch (error) {
       fail(error)
+    } finally {
+      timers.clearTimeout(offer)
     }
+  }
+
+  /** @param {Route} slow */
+  function offerFastLink(slow) {
+    if (!isInUse(slow) || !isUsable(ssh)) return
+    slow.fastLinkOffered = true
+    post(share.view)
+  }
+
+  /** Replaces the tunnel of a share that has no link yet. The server and its token stay. */
+  function useFastLink() {
+    const slow = currentRoute()
+    if (!run || !slow || share.view.phase !== 'starting') {
+      throw codedError('conflict', 'No share is waiting for its link.')
+    }
+    if (slow.via === FAST_TUNNEL) {
+      throw codedError('conflict', 'Pinggy is already opening the link.')
+    }
+    if (!isUsable(ssh)) {
+      throw codedError(
+        'conflict',
+        "Pinggy needs this computer's ssh program (/usr/bin/ssh), which cannot be used here. Keep waiting for the Cloudflare link.",
+      )
+    }
+    slow.tunnel.stop()
+    openRoute(run, FAST_TUNNEL)
+    post(share.view)
   }
 
   /**
@@ -406,17 +503,19 @@ export function createPlugin(
   function stop(reason, error) {
     checks.abort()
     checks = new AbortController()
-    if (!run) return teardown
-    const { server, tunnel, source, watch } = run
-    run = null
+    if (!run || share.view.phase === 'stopping') return teardown
+    const { server, routes, source, watch } = run
     watch.stop()
     source.setActive(false)
     share.stop(reason, error)
     teardown = server
       .close()
-      .then(() => tunnel.stop())
+      .then(() => Promise.all(routes.map(({ tunnel }) => tunnel.stop())))
       .catch((failure) => orca.log(`teardown: ${failure.message}`))
-      .then(() => share.stopped())
+      .then(() => {
+        run = null
+        share.stopped()
+      })
     return teardown
   }
 
@@ -427,7 +526,15 @@ export function createPlugin(
    * `conflict`, `tunnel_missing` or `terminal_unreadable` when nothing was started.
    */
   orca.panels.handle('share.start', async (/** @type {unknown} */ input) => {
-    await start(parseTerminal(input), parseTunnelKind(input, tunnels))
+    await start(parseTerminal(input), parseTunnelName(input, tunnels))
+    return currentView()
+  })
+  /**
+   * Answers with the share still in phase `starting`, now on the fast tunnel. The outcome follows
+   * as after `share.start`. Rejects with `conflict` when nothing was replaced.
+   */
+  orca.panels.handle('share.useFastLink', async () => {
+    useFastLink()
     return currentView()
   })
   orca.panels.handle('share.stop', async () => {

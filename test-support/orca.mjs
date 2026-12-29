@@ -58,13 +58,20 @@ export function fakeOrca() {
   return orca
 }
 
+/** A tunnel kind whose guests cannot be placed, unless `countryHeader` names a header. */
+export const tunnelKind = (create, countryHeader = null) => ({
+  needsBinary: false,
+  countryHeader,
+  create,
+})
+
 export const INSTALLED = {
   state: 'ready',
   version: '2026.12.2',
   path: '/nonexistent/cloudflared',
 }
 
-/** The plugin on a fake Orca, kept away from the real cache folder and the real clipboard. */
+/** The plugin on a fake Orca, kept away from the real cache folder, clipboard and ssh. */
 export function loadPlugin(orca, { createTunnel, ...options } = {}) {
   return createPlugin(orca, {
     binary: {
@@ -75,7 +82,8 @@ export function loadPlugin(orca, { createTunnel, ...options } = {}) {
       onChange: () => {},
     },
     clipboard: { copy: async (text) => void orca.copied.push(text) },
-    tunnels: createTunnel && { local: { needsBinary: false, create: createTunnel } },
+    ssh: { path: '/nonexistent/ssh', knownHosts: '/nonexistent/known-hosts' },
+    tunnels: createTunnel && { local: tunnelKind(createTunnel) },
     ...options,
   })
 }

@@ -1,4 +1,5 @@
 import { INSTALLED } from './orca.mjs'
+import { HOSTNAME as PINGGY_HOSTNAME } from './ssh.mjs'
 
 const MINUTE = 60_000
 const now = Date.now()
@@ -41,6 +42,8 @@ const idle = {
   guests: [],
   tunnel: INSTALLED,
   installError: null,
+  via: null,
+  fastLinkOffered: false,
 }
 const missing = {
   ...idle,
@@ -57,6 +60,7 @@ const starting = {
   phase: 'starting',
   terminal: { id: 'term-1', title: 'Fix the bug' },
   requestedAt: now - 5 * MINUTE,
+  via: 'cloudflared',
 }
 const live = { ...starting, phase: 'live', link: LINK, startedAt: now - 4 * MINUTE }
 
@@ -80,7 +84,14 @@ export const VIEWS = {
     },
   },
   starting,
+  startingSlowly: { ...starting, fastLinkOffered: true },
+  startingFast: { ...starting, via: 'pinggy' },
   live,
+  liveFast: {
+    ...live,
+    via: 'pinggy',
+    link: `https://${PINGGY_HOSTNAME}/?k=${'0123456789abcdef'.repeat(3)}`,
+  },
   guests: { ...live, guests: [WAITING, WATCHING, AWAY] },
   stopping: { ...live, phase: 'stopping', link: null },
 }

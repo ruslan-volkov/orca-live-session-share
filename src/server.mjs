@@ -59,9 +59,12 @@ function respondNotFound(response) {
   respond(response, 404, 'text/plain', 'Not found')
 }
 
-/** @param {import('node:http').IncomingMessage} request */
-function clientOf(request) {
-  const country = String(request.headers['cf-ipcountry'] ?? '')
+/**
+ * @param {import('node:http').IncomingMessage} request
+ * @param {string | null} countryHeader
+ */
+function clientOf(request, countryHeader) {
+  const country = String((countryHeader && request.headers[countryHeader]) ?? '')
   return {
     country: /^(?!XX)[A-Z][A-Z0-9]$/.test(country) ? country : null,
     userAgent: request.headers['user-agent']?.slice(0, 256) ?? null,
@@ -73,9 +76,17 @@ function clientOf(request) {
  * @param {object} options
  * @param {Share} options.share
  * @param {string} options.page HTML of the guest page.
+ * @param {() => string | null} [options.countryHeader]
+ *   The request header that says where a guest is, in lower case, or null when a guest could have
+ *   written it. It is asked for each guest, because the tunnel of a share can change.
  * @param {Timers} [options.timers]
  */
-export function createShareServer({ share, page, timers = globalThis }) {
+export function createShareServer({
+  share,
+  page,
+  countryHeader = () => null,
+  timers = globalThis,
+}) {
   const token = randomBytes(24).toString('hex')
   const expectedToken = Buffer.from(token)
   const probePath = `/${randomBytes(16).toString('hex')}`
@@ -144,7 +155,7 @@ export function createShareServer({ share, page, timers = globalThis }) {
       },
     })
     connections.add(conn)
-    share.connected(conn, clientOf(request))
+    share.connected(conn, clientOf(request, countryHeader()))
   }
 
   /**

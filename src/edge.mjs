@@ -75,6 +75,13 @@ export function createZoneResolver(findNameServers = zoneNameServers) {
 }
 
 /**
+ * Asks the name servers that this computer uses, without the memory of the system resolver. It is
+ * for a relay whose hostnames exist as soon as it gives them out.
+ * @type {Edge['resolve']}
+ */
+const askUsualNameServers = (hostname) => ask(new dns.Resolver(DNS_LIMITS), hostname)
+
+/**
  * @param {ProbeRequest} probe
  * @param {{ request?: typeof httpsRequest, port?: number }} [transport]
  * @returns {Promise<ProbeResponse | null>}
@@ -105,3 +112,6 @@ export function getThroughEdge(
 
 /** @returns {Edge} */
 export const createCloudflareEdge = () => ({ resolve: createZoneResolver(), get: getThroughEdge })
+
+/** @type {Edge} */
+export const PINGGY_EDGE = { resolve: askUsualNameServers, get: getThroughEdge }

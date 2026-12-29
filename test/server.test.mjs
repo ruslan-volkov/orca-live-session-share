@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import net from 'node:net'
 import { describe, test } from 'node:test'
 import { createShareServer } from '../src/server.mjs'
-import { PROOF_HEADER } from '../src/tunnel.mjs'
+import { createLocalTunnel, PROOF_HEADER } from '../src/tunnel.mjs'
 import {
   clientFrame,
   guestId,
@@ -13,7 +13,7 @@ import {
   socketUrl,
   upgradeStatus,
 } from '../test-support/guests.mjs'
-import { hostView, INSTALLED, liveShare, startShare } from '../test-support/orca.mjs'
+import { hostView, INSTALLED, liveShare, startShare, tunnelKind } from '../test-support/orca.mjs'
 
 const APPROVED = { t: 'approved', terminal: { title: 'Fix the bug' } }
 const HELLO = JSON.stringify({ t: 'hello', guest: guestId(1), name: 'Ana' })
@@ -215,7 +215,8 @@ describe('approval', () => {
   })
 
   test('the host sees where a guest comes from', async (t) => {
-    const { link, orca } = await liveShare(t)
+    const tunnels = { local: tunnelKind(createLocalTunnel, 'cf-ipcountry') }
+    const { link, orca } = await liveShare(t, { tunnels })
     const url = new URL(socketUrl(link))
     const socket = net.connect(Number(url.port), url.hostname)
     await once(socket, 'connect')
@@ -251,6 +252,8 @@ describe('stop', () => {
       guests: [],
       tunnel: INSTALLED,
       installError: null,
+      via: null,
+      fastLinkOffered: false,
     })
     for (const guest of [approved, pending, silent]) await assertEnded(guest, 'stopped')
     await assert.rejects(fetch(link), (error) => error.cause.code === 'ECONNREFUSED')

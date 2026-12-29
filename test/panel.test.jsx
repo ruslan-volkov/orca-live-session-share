@@ -13,9 +13,9 @@ afterEach(async () => {
 })
 
 /** Shows the panel. `answers` holds what the worker answers, by request. */
-async function open(view, { context = WORKSPACE, ...answers } = {}) {
+async function open(view, { context = WORKSPACE, locale, ...answers } = {}) {
   const host = mockHost({ requests: { 'share.view': view, ...answers } })
-  panel = await mount(panelModule, { host })
+  panel = await mount(panelModule, { host, ...(locale && { locale }) })
   await panel.emit('workspace.changed', { context })
 }
 
@@ -187,6 +187,60 @@ test('a share that starts says how long it can take, and can be cancelled', asyn
   await panel.press(button('Cancel'))
   assert.deepEqual(sent(), [['share.stop']])
   assert.ok(shows('Share a terminal'))
+})
+
+describe('the link through Pinggy', () => {
+  test('is offered while Cloudflare is slow, with its costs above the button', async () => {
+    await open(VIEWS.startingSlowly, { 'share.useFastLink': VIEWS.startingFast })
+    assert.ok(shows('Cloudflare is slow right now'))
+    assert.ok(shows(/^Pinggy, another tunnel service, can open a link in a few seconds\.$/))
+    assert.deepEqual(
+      panel.findAll({ type: 'ListItem' }).map(({ text }) => text.trim()),
+      [
+        'Guests first see a Pinggy warning page, which shows your public IP address. The link contains it too.',
+        'The link stops after 60 minutes.',
+        'Pinggy relays the terminal text and can read it.',
+      ],
+    )
+    assert.ok(shows(/ssh program\. Nothing is installed and no account is needed\.$/))
+    assert.deepEqual(buttons(), ['Get a link now', 'Cancel'])
+    const drawn = JSON.stringify(panel.tree())
+    assert.ok(drawn.indexOf('can read it') < drawn.indexOf('Get a link now'))
+
+    await panel.press(button('Get a link now'))
+    assert.deepEqual(sent(), [['share.useFastLink']])
+    assert.equal(panel.find({ type: 'Spinner' }).label, 'Opening the link through Pinggy')
+  })
+
+  test('is not offered while Cloudflare is not slow', async () => {
+    await open(VIEWS.starting)
+    assert.deepEqual(buttons(), ['Cancel'])
+    assert.ok(!shows(/Pinggy/))
+    await panel.post('share.changed', VIEWS.startingSlowly)
+    assert.deepEqual(buttons(), ['Get a link now', 'Cancel'])
+  })
+
+  test('takes a few seconds to open, and can be cancelled', async () => {
+    await open(VIEWS.startingFast, { 'share.stop': VIEWS.idle })
+    assert.ok(shows('Fix the bug'))
+    assert.equal(panel.find({ type: 'Spinner' }).label, 'Opening the link through Pinggy')
+    assert.ok(shows(/a few seconds/))
+    assert.ok(!shows(/Cloudflare/))
+    assert.deepEqual(buttons(), ['Cancel'])
+    await panel.press(button('Cancel'))
+    assert.deepEqual(sent(), [['share.stop']])
+  })
+
+  test('says what guests see and at what time it stops', async () => {
+    const startedAt = new Date(2026, 11, 29, 14, 25).getTime()
+    await open({ ...VIEWS.liveFast, startedAt }, { locale: 'en-GB' })
+    const [[tone, title, text], ...others] = callouts()
+    assert.deepEqual([tone, title, others], ['warning', 'This link goes through Pinggy', []])
+    assert.match(text, /warning page, which shows your public IP address\. +The link stops at 15:25\.$/)
+    assert.equal(panel.valueOf({ type: 'Input' }), VIEWS.liveFast.link)
+    await panel.post('share.changed', VIEWS.live)
+    assert.deepEqual(callouts(), [], 'a Cloudflare link has none of this')
+  })
 })
 
 describe('a live share', () => {
