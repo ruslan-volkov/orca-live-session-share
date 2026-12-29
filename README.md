@@ -1,0 +1,100 @@
+# Live Session Share
+
+Live Session Share is an Orca plugin that lets other people watch one of your terminals. You send a link, they open it in a browser, and you approve each guest before they see anything.
+
+Guests install nothing and can only watch. For now they see plain text without colours. The text passes through Cloudflare, or through Pinggy if you choose it, and both can read it.
+
+## Requirements
+
+- Orca 1.4.259 or later. Version 0.1.0 was tested on Orca 1.4.324.
+- macOS or Linux, on an arm64 or x64 processor. Only macOS on arm64 (Apple silicon) has been tested. Windows is not supported.
+
+## Install
+
+```sh
+orca plugin install ruslan-volkov/orca-live-session-share
+```
+
+The first run installs nothing. Orca lists the access that the plugin asks for, then prints the same command with `--approve <fingerprint>`. Run that command to approve and install.
+
+| What you approve | What the plugin does with it |
+|---|---|
+| Read the output of your terminals, local and SSH | Reads the terminal you share, and no other. |
+| Read your projects and workspaces (names, branches, paths, and agent status) and the terminals in them | Lists the terminals you can share, and ends the share when its terminal closes. |
+| Show desktop notifications | Tells you when a guest asks to join. |
+| Run its own code, with your user account's access | Runs a web server on `127.0.0.1` for the guest page, and `cloudflared` to give it a public link. Runs your system's clipboard program for **Copy link**, and `/usr/bin/ssh` only if you ask for a Pinggy link. |
+
+To remove the plugin, run `orca plugin uninstall ruslan-volkov.live-session-share`. Then delete its `cloudflared` copy, which is in the `live-session-share` folder of your user cache folder (`Library/Caches` on macOS, `.cache` on most Linux systems).
+
+## Share a terminal
+
+1. Open the **Live Session Share** panel in Orca's right sidebar.
+2. The first time, press **Install cloudflared**.
+3. Press **Share** next to a terminal. The panel lists the terminals of the workspace that is open.
+4. Wait for the link. This usually takes a few seconds, but see [When Cloudflare is slow](#when-cloudflare-is-slow).
+5. Press **Copy link**, then send the link to your guests.
+6. When a guest asks to join, press **Approve** or **Deny**.
+7. Press **Remove** to cut off one guest, or **Stop sharing** to end the share.
+
+While you share, Orca's status bar shows how many guests are watching.
+
+`cloudflared` is Cloudflare's tunnel program, and it needs no account. The plugin downloads version 2026.12.2 (20 to 41 MB) from Cloudflare's GitHub releases, only when you press **Install cloudflared**. It checks the program's SHA-256 hash against the one in its own code, after the download and before every use. It never uses a `cloudflared` that is already on your computer.
+
+A share also ends when its terminal closes, when the tunnel program stops, or when Orca stops the plugin. The link then stops working, and your next share gets a new one.
+
+## Join as a guest
+
+1. Open the link in a browser.
+2. Type a name for the host to see, then press **Ask to join**.
+3. Keep the page open until the host approves you. The terminal's text then appears and stays up to date.
+
+If you use Orca, you can paste the link in an Orca browser tab, without the plugin. This was tested with a Cloudflare link.
+
+## When Cloudflare is slow
+
+At busy hours, Cloudflare can take minutes to publish the link. The plugin waits for up to 10 minutes, then ends the share with an error.
+
+After 15 seconds, the panel offers **Get a link now**, which opens a link through Pinggy, another tunnel service. That link has costs:
+
+- Guests first see a Pinggy warning page, which shows your public IP address. The link contains the address too.
+- Free Pinggy links last 60 minutes.
+- Pinggy relays the terminal text and can read it.
+
+The plugin opens this link with `/usr/bin/ssh`. You need no account, and your ssh keys and configuration are not used.
+
+The share keeps waiting for Cloudflare while Pinggy starts, and the first link that works carries the share. If Pinggy fails, the panel says why, and the share still waits for Cloudflare.
+
+## Privacy and security
+
+- **The link** contains a random token that is new for each share. Anyone who has the link can ask to join. The terminal's text and title go only to guests you approve.
+- **Approved guests** see everything the terminal shows, passwords and keys included, and can copy it. That can include lines printed before the share started.
+- **Guests cannot type in the terminal.** The plugin does not ask Orca for permission to write to terminals, and the only message it accepts from a guest is the request to join.
+- **Your approval** is the only check on who a guest is. Guests choose their own name. The panel also shows their browser and system, and their country on a Cloudflare link. None of these proves who they are.
+- **Denied and removed guests** stay refused in that browser tab, but can ask again from a new one. To make the link useless, stop the share.
+- **There is no end-to-end encryption.** The service that carries the link, Cloudflare or Pinggy, can read the text and the link's token.
+- **Orca's plugin log** gets start, stop, and error messages, without terminal text, guest names, or the link's token. If a tunnel fails, it also gets the last three lines that `cloudflared` or `ssh` printed. They can show a file path or the address of a Cloudflare link, without its token. To read the log, run `orca plugin logs ruslan-volkov.live-session-share`. The plugin itself has no analytics.
+
+## Limits
+
+- You can run one share at a time, with up to 20 guests on its list. Guests who wait for approval count, and so do approved guests who have left. Press **Remove** to free a place.
+- Guests see at most the last 200 lines of the terminal, updated about twice a second.
+- Colours, bold text, the cursor, and blank lines are missing, because Orca gives plugins only the plain text.
+- Cloudflare offers these free tunnels for testing, with no uptime guarantee. If `cloudflared` loses its connection but keeps running, the panel still says **Live**.
+- If Pinggy changes its server key, **Get a link now** fails until the plugin is updated.
+- On Linux, **Copy link** needs `wl-copy`, `xclip`, or `xsel`. Without one, select the link and copy it yourself.
+- The guest page was tested in Chrome on macOS and in an Orca browser tab. An iPhone joined and stayed connected, which was checked from the host's side only.
+- Not tested: Safari and Firefox on a computer, Android, a network that has only IPv6, and a share on a computer that goes to sleep.
+
+## Development
+
+The plugin is plain JavaScript with no dependencies and no build step. In a clone of the repository, run:
+
+```sh
+orca plugin validate .   # checks the manifest and the files it names
+orca plugin check .      # draws the panel in each of its states
+orca plugin test .       # runs the tests
+```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
