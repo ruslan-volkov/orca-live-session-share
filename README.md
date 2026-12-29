@@ -105,6 +105,8 @@ npm run typecheck
 
 To check the format and the lint rules with [Biome](https://biomejs.dev), run `npm run lint`. To correct the format, run `npm run format`.
 
+Orca draws the panel in a sandboxed frame that has no Node.js, but `orca plugin check` and `orca plugin test` run it in Node.js. To check that `src/panel.tsx` loads no worker code, run `npm run check:deps`.
+
 `orca plugin inspect .` refuses a folder that has `node_modules` in it, so move that folder away before you run it. Orca skips `node_modules` when it loads a development folder.
 
 ## License
