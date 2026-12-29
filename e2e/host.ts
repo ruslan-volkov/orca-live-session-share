@@ -3,6 +3,7 @@ import { connect, createServer } from 'node:net'
 import type { AddressInfo, Socket } from 'node:net'
 import { pipeline } from 'node:stream'
 import { test as base } from '@playwright/test'
+import { READING_TIME_MS } from '../src/share.ts'
 import { fakeOrca, loadPlugin, startShare } from '../test-support/orca.ts'
 
 /**
@@ -12,7 +13,8 @@ import { fakeOrca, loadPlugin, startShare } from '../test-support/orca.ts'
  */
 async function shareTerminal() {
   const orca = fakeOrca()
-  const plugin = loadPlugin(orca)
+  let readForMs = 0
+  const plugin = loadPlugin(orca, { now: () => Date.now() + readForMs })
   const { link } = await startShare(orca, {
     terminalId: 'term-1',
     title: 'Fix the bug',
@@ -26,11 +28,33 @@ async function shareTerminal() {
     await orca.request(`guest.${decision}`, { id: guest.id })
   }
 
+  async function suggestions() {
+    const { guests } = await orca.request('share.view')
+    return guests.flatMap(({ name, suggestion }) =>
+      suggestion ? [{ from: name, text: suggestion.text, status: suggestion.status }] : [],
+    )
+  }
+
+  async function press(button: 'copy' | 'dismiss', name: string) {
+    const { guests } = await orca.request('share.view')
+    const id = guests.find((guest) => guest.name === name)?.suggestion?.id
+    if (!id) throw new Error(`The host sees no suggestion from ${name}.`)
+    await orca.request(`suggestion.${button}`, { id })
+  }
+
   return {
     link: link!,
     approve: (name: string) => decide('approve', name),
     deny: (name: string) => decide('deny', name),
     remove: (name: string) => decide('kick', name),
+    suggestions,
+    /** Looks at the panel for as long as the plugin asks before a copy, then presses Copy. */
+    async readAndCopy(name: string) {
+      readForMs += READING_TIME_MS
+      await press('copy', name)
+    },
+    dismiss: (name: string) => press('dismiss', name),
+    clipboard: orca.copied,
     /** Changes what the terminal shows. */
     print(...lines: string[]) {
       orca.screen = lines

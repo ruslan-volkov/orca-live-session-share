@@ -70,12 +70,12 @@ describe('an invalid frame closes the connection', () => {
     ['continuation of nothing', clientFrame(OPCODE.continuation, 'x'), 1002],
     ['binary', clientFrame(OPCODE.binary, hello()), 1003],
     ['text that is not UTF-8', clientFrame(OPCODE.text, Buffer.from([0xff, 0xfe])), 1007],
-    ['1025 bytes', clientFrame(OPCODE.text, 'x'.repeat(1025)), 1009],
+    ['4097 bytes', clientFrame(OPCODE.text, 'x'.repeat(4097)), 1009],
     [
-      '1025 bytes over two frames',
+      '4097 bytes over two frames',
       Buffer.concat([
-        clientFrame(OPCODE.text, 'x'.repeat(1000), { final: false }),
-        clientFrame(OPCODE.continuation, 'x'.repeat(25)),
+        clientFrame(OPCODE.text, 'x'.repeat(4000), { final: false }),
+        clientFrame(OPCODE.continuation, 'x'.repeat(97)),
       ]),
       1009,
     ],

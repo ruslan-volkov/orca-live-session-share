@@ -21,6 +21,8 @@ import type { FakeOrca } from '../test-support/orca.ts'
 
 const APPROVED = { t: 'approved', terminal: { title: 'Fix the bug' } }
 const HELLO = JSON.stringify({ t: 'hello', guest: guestId(1), name: 'Ana' })
+const PENDING_SUGGESTION = { t: 'suggestion', status: 'pending' }
+const suggest = (text: string) => JSON.stringify({ t: 'suggest', text })
 const screen = (...lines: string[]) => ({ t: 'screen', lines })
 
 /** The same address with another token, or with none. */
@@ -247,6 +249,51 @@ describe('approval', () => {
   })
 })
 
+describe('suggestion', () => {
+  test('reaches the host from a guest who watches, and no other guest hears of it', async (t) => {
+    const { link, orca } = await liveShare(t)
+    const ana = await joinApproved(orca, link, guestId(1), 'Ana')
+    const bo = await joinApproved(orca, link, guestId(2), 'Bo')
+    ana.send(suggest('run the\ntests'))
+    assert.deepEqual(await ana.next(), PENDING_SUGGESTION)
+    const { guests } = await orca.request('share.view')
+    assert.deepEqual(
+      guests.map(({ name, suggestion }) => [name, suggestion?.text, suggestion?.status]),
+      [
+        ['Ana', 'run the tests', 'pending'],
+        ['Bo', undefined, undefined],
+      ],
+    )
+    assert.deepEqual(bo.unread, [])
+  })
+
+  test('from a guest who still waits closes the connection', async (t) => {
+    const { link, orca } = await liveShare(t)
+    const guest = await join(link, guestId(1))
+    guest.send(suggest('let me in'))
+    assert.equal((await guest.closed()).code, 1008)
+    await hostView(orca, ({ guests }) => guests.length === 0)
+  })
+
+  test('a guest who comes back while one waits is told so after approved', async (t) => {
+    const { link, orca } = await liveShare(t)
+    const guest = await joinApproved(orca, link, guestId(1), 'Ana')
+    guest.send(suggest('run the tests'))
+    assert.deepEqual(await guest.next(), PENDING_SUGGESTION)
+    await guest.leave()
+    const away = await hostView(orca, ({ guests }) => guests[0].connections === 0)
+    assert.equal(away.guests[0].suggestion?.text, 'run the tests')
+
+    const back = await openGuest(link, { id: guestId(1), name: 'Ana' })
+    assert.deepEqual(await back.next(), APPROVED)
+    assert.deepEqual(await back.next(), PENDING_SUGGESTION)
+    assert.deepEqual(await back.next(), screen('$ ready'))
+    back.send(suggest('something else'))
+    assert.deepEqual(await back.next(), PENDING_SUGGESTION)
+    assert.equal((await orca.request('share.view')).guests[0].suggestion?.text, 'run the tests')
+  })
+})
+
 describe('stop', () => {
   test('ends every guest, closes the port, and kills the token', async (t) => {
     const { link, orca } = await liveShare(t)
@@ -328,19 +375,40 @@ describe('limits', () => {
     assert.deepEqual(tabs[0].unread, [])
   })
 
-  test('1 KiB per message', async (t) => {
+  test('4 KiB per message', async (t) => {
     const { link } = await liveShare(t)
     const padded = (id: string, size: number) => {
       const text = JSON.stringify({ t: 'hello', guest: id, name: 'Ana', pad: '' })
       return text.replace('"pad":""', `"pad":"${'x'.repeat(size - text.length)}"`)
     }
     const fits = await openGuest(link)
-    fits.send(padded(guestId(1), 1024))
+    fits.send(padded(guestId(1), 4096))
     assert.deepEqual(await fits.next(), { t: 'pending' })
 
     const tooBig = await openGuest(link)
-    tooBig.send(padded(guestId(2), 1025))
+    tooBig.send(padded(guestId(2), 4097))
     assert.equal((await tooBig.closed()).code, 1009)
+  })
+
+  test('a message holds a suggestion of 500 characters in any script', async (t) => {
+    const { link, orca } = await liveShare(t)
+    const guest = await joinApproved(orca, link, guestId(1))
+    const text = '𠀀'.repeat(500)
+    assert.equal(Buffer.byteLength(text), 2000)
+    guest.send(suggest(text))
+    assert.deepEqual(await guest.next(), PENDING_SUGGESTION)
+    assert.equal((await orca.request('share.view')).guests[0].suggestion!.text, text)
+  })
+
+  test('a message holds whatever fills the field of the guest page', async (t) => {
+    const { link, orca } = await liveShare(t)
+    const guest = await joinApproved(orca, link, guestId(1))
+    const longest = suggest('\u0001'.repeat(500))
+    assert.equal(longest.length, 3025, 'JSON writes a control character as six bytes')
+    guest.send(longest)
+    guest.send(suggest('still here'))
+    assert.deepEqual(await guest.next(), PENDING_SUGGESTION)
+    assert.equal((await orca.request('share.view')).guests[0].suggestion!.text, 'still here')
   })
 
   test('5 seconds to say hello', async (t) => {

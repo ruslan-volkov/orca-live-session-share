@@ -28,6 +28,7 @@
   input, button { font: inherit; padding: .625rem .75rem; border-radius: 6px; }
   input { width: 100%; border: 1px solid #5b5e63; background: #1c1e20; color: inherit; }
   button { border: 0; background: #e4e4e2; color: #121314; font-weight: 600; cursor: pointer; }
+  :disabled { opacity: .5; cursor: not-allowed; }
   :focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }
   #screen {
     flex: 1; min-height: 0; margin: 0; padding: .75rem max(1rem, env(safe-area-inset-left));
@@ -35,6 +36,14 @@
     font: 13px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
   #screen:focus-visible { outline-offset: -2px; }
+  #suggest {
+    display: grid; gap: .25rem; border-top: 1px solid #34363a;
+    padding: .5rem max(1rem, env(safe-area-inset-left)) max(.5rem, env(safe-area-inset-bottom));
+  }
+  #suggest div { display: flex; gap: .5rem; }
+  #suggest input { min-width: 0; }
+  #suggest label, #suggestion-status { margin: 0; color: #a9abad; font-size: .875rem; }
+  #suggestion-status { min-height: 1.5em; }
   @media (max-width: 40rem) { #screen { font-size: 11px; } }
 </style>
 </head>
@@ -51,6 +60,14 @@
 </form>
 <p id="notice" hidden></p>
 <pre id="screen" tabindex="0" hidden></pre>
+<form id="suggest" hidden>
+  <label for="suggestion" id="suggestion-label"></label>
+  <div>
+    <input id="suggestion" maxlength="500" autocomplete="off">
+    <button id="send-button"></button>
+  </div>
+  <p id="suggestion-status" aria-live="polite"></p>
+</form>
 
 <script type="module" nonce="__NONCE__">
 const STRINGS = {
@@ -59,6 +76,14 @@ const STRINGS = {
   nameLabel: 'Your name, shown to the host',
   join: 'Ask to join',
   screenLabel: 'Shared terminal',
+  suggestionLabel: 'Suggest a prompt to the host',
+  send: 'Send',
+  suggestion: {
+    offline: 'You can send when the connection is back.',
+    pending: 'The host has your suggestion. You can send another once they copy or dismiss it.',
+    copied: 'The host copied your suggestion.',
+    dismissed: 'The host dismissed your suggestion.',
+  },
   status: {
     connecting: 'Connecting',
     waiting: 'Waiting for the host',
@@ -85,6 +110,8 @@ const UNREACHABLE_AFTER_ATTEMPTS = 5
 const element = (id) => document.getElementById(id)
 const [title, status, form, nameInput, notice, screen] =
   ['title', 'status', 'join', 'name', 'notice', 'screen'].map(element)
+const [suggestForm, suggestionInput, sendButton, suggestionNote] =
+  ['suggest', 'suggestion', 'send-button', 'suggestion-status'].map(element)
 
 const token = new URLSearchParams(location.search).get('k') ?? ''
 const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
@@ -106,6 +133,7 @@ function setState(state) {
 
 function showOnly(visible) {
   for (const part of [form, notice, screen]) part.hidden = part !== visible
+  suggestForm.hidden = screen.hidden
 }
 
 function setTitle(text) {
@@ -120,20 +148,45 @@ screen.addEventListener('scroll', () => {
 })
 new ResizeObserver(scrollToBottom).observe(screen)
 
+let liveSocket = null
+let suggestionStatus = null
+let unanswered = null
+
+function showSuggestion() {
+  const isPending = suggestionStatus === 'pending'
+  suggestionInput.disabled = isPending
+  sendButton.disabled = isPending || !liveSocket
+  const note = liveSocket || isPending ? suggestionStatus : 'offline'
+  suggestionNote.textContent = STRINGS.suggestion[note] ?? ''
+}
+
+function setLiveSocket(socket) {
+  liveSocket = socket
+  showSuggestion()
+}
+
 const onMessage = {
   pending() {
     setState('waiting')
     notice.textContent = STRINGS.waiting
     showOnly(notice)
   },
-  approved({ terminal }) {
+  approved({ terminal }, socket) {
     setState('live')
     setTitle(terminal.title)
     showOnly(screen)
+    suggestionStatus = null
+    setLiveSocket(socket)
   },
   screen({ lines }) {
     screen.textContent = lines.join('\n')
     scrollToBottom()
+  },
+  suggestion({ status }) {
+    if (status === 'pending' && suggestionInput.value === unanswered) suggestionInput.value = ''
+    unanswered = null
+    suggestionStatus = status
+    showSuggestion()
   },
   ended({ reason }) {
     setState('ended')
@@ -153,9 +206,10 @@ function connect(name, failedAttempts = 0) {
     const message = JSON.parse(data)
     failedAttempts = 0
     ended = message.t === 'ended'
-    onMessage[message.t]?.(message)
+    onMessage[message.t]?.(message, socket)
   })
   socket.addEventListener('close', () => {
+    setLiveSocket(null)
     if (ended) return
     setState(failedAttempts < UNREACHABLE_AFTER_ATTEMPTS ? 'offline' : 'unreachable')
     const delay = Math.min(FIRST_RETRY_MS * 2 ** failedAttempts, MAX_RETRY_MS)
@@ -175,9 +229,18 @@ element('intro').textContent = STRINGS.intro
 element('name-label').textContent = STRINGS.nameLabel
 element('join-button').textContent = STRINGS.join
 screen.setAttribute('aria-label', STRINGS.screenLabel)
+element('suggestion-label').textContent = STRINGS.suggestionLabel
+sendButton.textContent = STRINGS.send
 form.addEventListener('submit', (event) => {
   event.preventDefault()
   join(nameInput.value.trim())
+})
+suggestForm.addEventListener('submit', (event) => {
+  event.preventDefault()
+  const text = suggestionInput.value
+  if (!liveSocket || suggestionStatus === 'pending' || text.trim() === '') return
+  liveSocket.send(JSON.stringify({ t: 'suggest', text }))
+  unanswered ??= text
 })
 
 const savedName = sessionStorage.getItem('guest-name')

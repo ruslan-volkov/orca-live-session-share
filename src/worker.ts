@@ -93,7 +93,7 @@ function parseTunnelName(input: unknown, tunnels: Record<TunnelName, TunnelKind>
   return tunnel as TunnelName
 }
 
-function parseGuestId(input: unknown) {
+function parseId(input: unknown) {
   const { id } = (input ?? {}) as { id?: unknown }
   if (typeof id !== 'string') throw invalidParams('id must be a string.')
   return id
@@ -107,6 +107,7 @@ const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ?
 function statusOf({ phase, terminal, lastError, guests }: HostView): Status {
   const watching = guests.filter((g) => g.status === 'approved' && g.connections > 0).length
   const waiting = guests.filter((g) => g.status === 'pending').length
+  const suggested = guests.filter((g) => g.suggestion?.status === 'pending').length
   const sharing = `Sharing "${terminal?.title}"`
   switch (phase) {
     case 'idle':
@@ -125,18 +126,23 @@ function statusOf({ phase, terminal, lastError, guests }: HostView): Status {
       }
     case 'stopping':
       return { text: 'Stopping share', tone: 'accent', tooltip: `${sharing}.` }
-    case 'live':
-      return waiting > 0
-        ? {
-            text: `Sharing: ${plural(watching, 'guest')}, ${waiting} waiting`,
-            tone: 'warning',
-            tooltip: `${sharing}. ${plural(waiting, 'guest')} waiting for approval.`,
-          }
-        : {
-            text: `Sharing: ${plural(watching, 'guest')}`,
-            tone: 'success',
-            tooltip: `${sharing}.`,
-          }
+    case 'live': {
+      const text = [`Sharing: ${plural(watching, 'guest')}`]
+      const tooltip = [`${sharing}.`]
+      if (waiting > 0) {
+        text.push(`${waiting} waiting`)
+        tooltip.push(`${plural(waiting, 'guest')} waiting for approval.`)
+      }
+      if (suggested > 0) {
+        text.push(plural(suggested, 'suggestion'))
+        tooltip.push(`${plural(suggested, 'suggestion')} waiting to be read.`)
+      }
+      return {
+        text: text.join(', '),
+        tone: text.length > 1 ? 'warning' : 'success',
+        tooltip: tooltip.join(' '),
+      }
+    }
   }
 }
 
@@ -173,43 +179,63 @@ function createStatusBar(orca: OrcaWorkerApi) {
   }
 }
 
+type WaitingKind = {
+  idOf: (guest: GuestView) => string | null
+  describe: (guests: GuestView[], terminalTitle?: string) => HostParams<'notifications.show'>
+}
+
+const JOIN_REQUESTS: WaitingKind = {
+  idOf: ({ id, status }) => (status === 'pending' ? id : null),
+  describe: (guests, terminalTitle) =>
+    guests.length === 1
+      ? {
+          title: 'A guest asks to join',
+          body: `${guests[0].name} wants to watch "${terminalTitle}".`,
+        }
+      : {
+          title: 'Guests ask to join',
+          body: `${guests.length} guests are waiting to watch "${terminalTitle}".`,
+        },
+}
+
+/** The host reads a suggestion's text in the panel, beside the button that copies it. */
+const SUGGESTIONS: WaitingKind = {
+  idOf: ({ suggestion }) => (suggestion?.status === 'pending' ? suggestion.id : null),
+  describe: ([{ name }, ...others], terminalTitle) =>
+    others.length === 0
+      ? {
+          title: 'A guest suggests a prompt',
+          body: `${name} suggests a prompt for "${terminalTitle}".`,
+        }
+      : {
+          title: 'Guests suggest prompts',
+          body: `${name} and ${plural(others.length, 'other')} suggest prompts for "${terminalTitle}".`,
+        },
+}
+
 /**
- * Tells the host about guests who start waiting: at once, then at most every 30 s, because anyone
- * with the link can ask to join again and again.
+ * Tells the host about what starts to wait for them: at once, then at most every 30 s, because
+ * anyone with the link can ask to join again and again, and a guest whose suggestion was copied
+ * can send the next one.
  */
-function createJoinNotifier(orca: OrcaWorkerApi, timers: Timers) {
-  /** The waiting guests the host was told about. */
+function createNotifier(orca: OrcaWorkerApi, timers: Timers, { idOf, describe }: WaitingKind) {
   let announced = new Set<string>()
   let pause: ReturnType<typeof setTimeout> | null = null
   let latest: HostView
 
-  function show(waiting: GuestView[], terminalTitle: string | undefined) {
-    const notification =
-      waiting.length === 1
-        ? {
-            title: 'A guest asks to join',
-            body: `${waiting[0].name} wants to watch "${terminalTitle}".`,
-          }
-        : {
-            title: 'Guests ask to join',
-            body: `${waiting.length} guests are waiting to watch "${terminalTitle}".`,
-          }
-    orca.host
-      .call('notifications.show', notification)
-      .catch((error) => orca.log(`notification: ${error.message}`))
-  }
-
   return function notify(view: HostView) {
     latest = view
-    const waiting = view.guests.filter((guest) => guest.status === 'pending')
-    const ids = waiting.map(({ id }) => id)
+    const waiting = view.guests.filter((guest) => idOf(guest) !== null)
+    const ids = view.guests.flatMap((guest) => idOf(guest) ?? [])
     announced = new Set(ids.filter((id) => announced.has(id)))
     if (view.phase === 'idle' && pause) {
       timers.clearTimeout(pause)
       pause = null
     }
     if (pause || announced.size === ids.length) return
-    show(waiting, view.terminal?.title)
+    orca.host
+      .call('notifications.show', describe(waiting, view.terminal?.title))
+      .catch((error) => orca.log(`notification: ${error.message}`))
     announced = new Set(ids)
     pause = timers.setTimeout(() => {
       pause = null
@@ -227,6 +253,7 @@ export function createPlugin(
     ssh = SYSTEM_SSH,
     edge,
     tunnels = TUNNELS,
+    now = Date.now,
   }: {
     binary?: CloudflaredBinary
     clipboard?: Clipboard
@@ -234,12 +261,14 @@ export function createPlugin(
     edge?: Edge
     tunnels?: Record<TunnelName, TunnelKind>
     timers?: Timers
+    now?: () => number
   } = {},
 ) {
   const log = (message: string) => orca.log(message)
   const showStatus = createStatusBar(orca)
-  const notifyJoins = createJoinNotifier(orca, timers)
-  const share = new Share({ ...guestIo, changed })
+  const notifyJoins = createNotifier(orca, timers, JOIN_REQUESTS)
+  const notifySuggestions = createNotifier(orca, timers, SUGGESTIONS)
+  const share = new Share({ ...guestIo, changed }, { now })
 
   /** The current share, or null when the phase is `idle`. */
   let run: Run | null = null
@@ -271,11 +300,22 @@ export function createPlugin(
     return withTunnel(share.view)
   }
 
+  /** Rejects with `refusal`, which the panel shows. The log gets the reason and never the text. */
+  async function copy(text: string, refusal: string) {
+    try {
+      await clipboard.copy(text)
+    } catch (error: any) {
+      log(`clipboard: ${error.message}`)
+      throw codedError('action_failed', refusal)
+    }
+  }
+
   function changed(view: HostView) {
     run?.source.setActive(view.guests.some((g) => g.status === 'approved' && g.connections > 0))
     post(view)
     void showStatus(view)
     notifyJoins(view)
+    notifySuggestions(view)
   }
 
   const readTerminal = (terminalId: string) =>
@@ -438,17 +478,32 @@ export function createPlugin(
   orca.panels.handle('share.copyLink', async () => {
     const { link } = share.view
     if (!link) throw codedError('conflict', 'There is no link to copy.')
-    try {
-      await clipboard.copy(link)
-    } catch (error: any) {
-      log(`clipboard: ${error.message}`)
-      throw codedError('action_failed', 'Could not copy the link. Select it and copy it yourself.')
-    }
+    await copy(link, 'Could not copy the link. Select it and copy it yourself.')
+    return currentView()
+  })
+  /**
+   * Copies the text that the view shows under this id, then answers with the suggestion as
+   * `copied`. The text is read before the clipboard is written and the mark goes by id, so a guest
+   * who sends a new suggestion meanwhile changes neither. Rejects with `conflict` when no
+   * suggestion has the id or the panel's list has just changed, and with `action_failed` when the
+   * clipboard fails. Then nothing changed.
+   */
+  orca.panels.handle('suggestion.copy', async (input) => {
+    const id = parseId(input)
+    await copy(
+      share.textToCopy(id),
+      'Could not copy the suggestion. No copy program worked on this computer.',
+    )
+    share.copied(id)
+    return currentView()
+  })
+  orca.panels.handle('suggestion.dismiss', async (input) => {
+    share.dismiss(parseId(input))
     return currentView()
   })
   for (const decision of ['approve', 'deny', 'kick'] as const) {
     orca.panels.handle(`guest.${decision}`, async (input) => {
-      share.decide(parseGuestId(input), decision)
+      share.decide(parseId(input), decision)
       return currentView()
     })
   }

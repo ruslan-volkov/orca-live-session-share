@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 export type Phase = 'idle' | 'starting' | 'live' | 'stopping'
 export type PhaseEvent = 'start' | 'ready' | 'stop' | 'stopped'
 export type GuestStatus = 'unknown' | 'pending' | 'approved' | 'denied' | 'kicked'
@@ -9,10 +11,23 @@ export type Terminal = { id: string; title: string }
 /** What a guest's screen shows. A streaming source adds its own members to this union. */
 export type Frame = { t: 'screen'; lines: string[] }
 
+/**
+ * A prompt that a guest wrote for the host to copy. Its text never changes and no other suggestion
+ * gets its id, so the id names the text that the host read beside it. It is replaced, never
+ * changed in place, so a view that the host already has keeps what it said.
+ */
+export type Suggestion = Readonly<{
+  id: string
+  text: string
+  sentAt: number
+  status: 'pending' | 'copied'
+}>
+
 export type HostMessage =
   | { t: 'pending' }
   | { t: 'approved'; terminal: { title: string } }
   | Frame
+  | { t: 'suggestion'; status: Suggestion['status'] | 'dismissed' }
   | { t: 'ended'; reason: EndReason }
 
 /** One guest socket. `Share` only compares it by identity and hands it back to `io`. */
@@ -27,6 +42,7 @@ export type Guest = {
   requestedAt: number
   approvedAt: number | null
   client: Client
+  suggestion: Suggestion | null
 }
 
 export type HostView = {
@@ -50,6 +66,7 @@ export type GuestView = {
   connections: number
   country: string | null
   userAgent: string | null
+  suggestion: Suggestion | null
 }
 
 export type ShareIo<C extends Connection = Connection> = {
@@ -61,6 +78,9 @@ export type ShareIo<C extends Connection = Connection> = {
 const MAX_GUESTS = 20
 const MAX_CONNECTIONS_PER_GUEST = 4
 const MAX_NAME_LENGTH = 32
+const MAX_SUGGESTION_LENGTH = 500
+/** How long the panel's list must stand still before the host can copy from it. */
+export const READING_TIME_MS = 1_000
 const DEFAULT_NAME = 'Guest'
 
 const PHASE_TRANSITIONS: Record<Phase, Partial<Record<PhaseEvent, Phase>>> = {
@@ -79,30 +99,57 @@ const GUEST_TRANSITIONS: Record<GuestStatus, Partial<Record<GuestEvent, GuestSta
 }
 
 /**
- * Control characters, line separators and format characters such as bidirectional overrides, any
- * of which would let a name disguise the approval prompt the host reads. Format characters and
- * blank fillers are invisible too, so a name made only of them would show as empty.
+ * What a person cannot see, or what changes how the rest is read: control characters, line
+ * separators, format characters such as bidirectional overrides, and the characters that Unicode
+ * draws as nothing, such as variation selectors and blank fillers. With any of them, a guest's text
+ * could hold more than the host reads. A text made only of them would show as empty.
  */
-const UNSAFE_IN_NAME = /[\p{Cc}\p{Cf}\u2028\u2029\u115f\u1160\u2800\u3164\uffa0]/gu
+const UNSAFE_IN_TEXT = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029\u2800]/gu
+
+/**
+ * Half of a surrogate pair is replaced first. Otherwise the removal of what stands between two
+ * halves could join them into a character that is itself unsafe.
+ */
+const removeUnsafe = (text: string) => text.toWellFormed().replace(UNSAFE_IN_TEXT, '')
+
+const cut = (text: string, length: number) => [...text].slice(0, length).join('').trimEnd()
 
 function cleanName(name: unknown) {
   if (typeof name !== 'string') return DEFAULT_NAME
-  const visible = name.replace(UNSAFE_IN_NAME, '').trim()
-  return [...visible].slice(0, MAX_NAME_LENGTH).join('').trimEnd() || DEFAULT_NAME
+  return cut(removeUnsafe(name).trim(), MAX_NAME_LENGTH) || DEFAULT_NAME
 }
 
-/** The only message a guest may send, or null for anything else. */
-function parseHello(text: string) {
-  let message: { t?: unknown; guest?: unknown; name?: unknown } | null
+/**
+ * One line that the host can paste in a terminal after reading it. A line break would press Enter
+ * there and a control character could start an escape sequence, so whitespace becomes spaces
+ * before the unsafe characters go. An empty result means no suggestion.
+ */
+function cleanSuggestion(text: string) {
+  const line = removeUnsafe(text.replace(/\p{White_Space}+/gu, ' '))
+  return cut(line.replace(/ {2,}/g, ' ').trim(), MAX_SUGGESTION_LENGTH)
+}
+
+type Hello = { t: 'hello'; id: string; name: string }
+type GuestMessage = Hello | { t: 'suggest'; text: string }
+
+function parseGuestMessage(text: string): GuestMessage | null {
+  let message: { t?: unknown; guest?: unknown; name?: unknown; text?: unknown } | null
   try {
     message = JSON.parse(text)
   } catch {
     return null
   }
-  if (message?.t !== 'hello') return null
-  if (typeof message.guest !== 'string' || !/^[0-9a-f]{32}$/.test(message.guest)) return null
-  return { id: message.guest, name: cleanName(message.name) }
+  if (message?.t === 'hello') {
+    if (typeof message.guest !== 'string' || !/^[0-9a-f]{32}$/.test(message.guest)) return null
+    return { t: 'hello', id: message.guest, name: cleanName(message.name) }
+  }
+  if (message?.t === 'suggest' && typeof message.text === 'string') {
+    return { t: 'suggest', text: cleanSuggestion(message.text) }
+  }
+  return null
 }
+
+const conflict = (message: string) => Object.assign(new Error(message), { code: 'conflict' })
 
 /** The state of one plugin's share: its phase, its guests and their connections. */
 export class Share<C extends Connection = Connection> {
@@ -118,6 +165,9 @@ export class Share<C extends Connection = Connection> {
   /** Denied and kicked guests stay here so their ids stay refused. */
   #guests = new Map<string, Guest>()
   #connections = new Map<C, { client: Client; guest: Guest | null }>()
+  /** What the panel lists for the host to act on: the requests to join, then the suggestions. */
+  #rows = ''
+  #rowsMovedAt = 0
 
   constructor(io: ShareIo<C>, { now = Date.now }: { now?: () => number } = {}) {
     this.#io = io
@@ -127,10 +177,10 @@ export class Share<C extends Connection = Connection> {
   get view(): HostView {
     const guests: GuestView[] = []
     for (const guest of this.#guests.values()) {
-      const { id, name, status, requestedAt, approvedAt, client } = guest
+      const { id, name, status, requestedAt, approvedAt, client, suggestion } = guest
       if (status !== 'pending' && status !== 'approved') continue
       const connections = this.#connectionsOf(guest).length
-      guests.push({ id, name, status, requestedAt, approvedAt, connections, ...client })
+      guests.push({ id, name, status, requestedAt, approvedAt, connections, ...client, suggestion })
     }
     return {
       phase: this.#phase,
@@ -191,24 +241,13 @@ export class Share<C extends Connection = Connection> {
   received(conn: C, text: string) {
     const connection = this.#connections.get(conn)
     if (!connection) return
-    const hello = connection.guest ? null : parseHello(text)
-    if (!hello) return this.#drop(conn)
-
-    const guest = this.#guests.get(hello.id) ?? {
-      ...hello,
-      status: 'unknown' as GuestStatus,
-      requestedAt: this.#now(),
-      approvedAt: null,
-      client: connection.client,
+    const message = parseGuestMessage(text)
+    const { guest } = connection
+    if (message?.t === 'hello' && !guest) return this.#join(conn, connection, message)
+    if (message?.t === 'suggest' && guest?.status === 'approved') {
+      return this.#suggest(conn, guest, message.text)
     }
-    if (this.#isFullFor(guest)) return this.#end(conn, 'full')
-
-    connection.guest = guest
-    guest.client = connection.client
-    this.#guests.set(guest.id, guest)
-    this.#advance(guest, 'hello')
-    this.#tell(guest, conn)
-    this.#changed()
+    this.#drop(conn)
   }
 
   helloExpired(conn: C) {
@@ -241,11 +280,77 @@ export class Share<C extends Connection = Connection> {
     this.#changed()
   }
 
+  /**
+   * The text that the host read under this id, for the clipboard. Throws `conflict` when no
+   * suggestion has the id, and for a second after a row of the panel's list came or went. A guest
+   * can make that happen at any moment, with a suggestion in place of one that was copied or with
+   * a request to join. The rows under the host's pointer then move, and without the wait the second
+   * press of a double click would copy a text that the host did not choose.
+   */
+  textToCopy(id: string) {
+    const suggestion = this.#suggesterOf(id)?.suggestion
+    if (!suggestion) throw conflict('That suggestion is gone. Nothing was copied.')
+    if (this.#now() - this.#rowsMovedAt < READING_TIME_MS) {
+      throw conflict('The list has just changed. Check the suggestion, then press Copy again.')
+    }
+    return suggestion.text
+  }
+
+  copied(id: string) {
+    const guest = this.#suggesterOf(id)
+    if (guest?.suggestion?.status !== 'pending') return
+    guest.suggestion = { ...guest.suggestion, status: 'copied' }
+    this.#tellSuggestion(guest, 'copied')
+    this.#changed()
+  }
+
+  dismiss(id: string) {
+    const guest = this.#suggesterOf(id)
+    if (!guest?.suggestion) return
+    const { status } = guest.suggestion
+    guest.suggestion = null
+    if (status === 'pending') this.#tellSuggestion(guest, 'dismissed')
+    this.#changed()
+  }
+
+  #join(conn: C, connection: { client: Client; guest: Guest | null }, { id, name }: Hello) {
+    const guest = this.#guests.get(id) ?? {
+      id,
+      name,
+      status: 'unknown' as GuestStatus,
+      requestedAt: this.#now(),
+      approvedAt: null,
+      client: connection.client,
+      suggestion: null,
+    }
+    if (this.#isFullFor(guest)) return this.#end(conn, 'full')
+
+    connection.guest = guest
+    guest.client = connection.client
+    this.#guests.set(guest.id, guest)
+    this.#advance(guest, 'hello')
+    this.#tell(guest, conn)
+    this.#changed()
+  }
+
+  /**
+   * Fills the guest's slot, unless the host has not acted yet on what is in it. Then the guest
+   * cannot change what the host reads, and the connection is told that it still waits.
+   */
+  #suggest(conn: C, guest: Guest, text: string) {
+    if (guest.suggestion?.status === 'pending') {
+      return this.#io.send(conn, { t: 'suggestion', status: 'pending' })
+    }
+    if (text === '') return
+    guest.suggestion = { id: randomUUID(), text, sentAt: this.#now(), status: 'pending' }
+    this.#tellSuggestion(guest, 'pending')
+    this.#changed()
+  }
+
   #enter(event: PhaseEvent) {
     const next = PHASE_TRANSITIONS[this.#phase][event]
     if (!next) {
-      const error = new Error(`Cannot ${event} a share that is ${this.#phase}.`)
-      throw Object.assign(error, { code: 'conflict' })
+      throw conflict(`Cannot ${event} a share that is ${this.#phase}.`)
     }
     this.#phase = next
   }
@@ -255,6 +360,7 @@ export class Share<C extends Connection = Connection> {
     const next = GUEST_TRANSITIONS[guest.status][event]
     if (!next) return false
     guest.status = next
+    if (next !== 'approved') guest.suggestion = null
     if (next === 'unknown') this.#guests.delete(guest.id)
     return true
   }
@@ -269,7 +375,18 @@ export class Share<C extends Connection = Connection> {
       this.#io.send(conn, { t: 'approved', terminal: { title: this.#terminal.title } })
       const frame = this.#latestFrame()
       if (frame) this.#io.send(conn, frame)
+      if (guest.suggestion?.status === 'pending') {
+        this.#io.send(conn, { t: 'suggestion', status: 'pending' })
+      }
     }
+  }
+
+  #tellSuggestion(guest: Guest, status: Suggestion['status'] | 'dismissed') {
+    for (const conn of this.#connectionsOf(guest)) this.#io.send(conn, { t: 'suggestion', status })
+  }
+
+  #suggesterOf(id: string) {
+    return [...this.#guests.values()].find((guest) => guest.suggestion?.id === id)
   }
 
   #isFullFor(guest: Guest) {
@@ -293,6 +410,17 @@ export class Share<C extends Connection = Connection> {
   }
 
   #changed() {
-    this.#io.changed(this.view)
+    const view = this.view
+    const rows = view.guests
+      .flatMap(({ id, status, suggestion }) => [
+        status === 'pending' ? id : [],
+        suggestion?.id ?? [],
+      ])
+      .join()
+    if (rows !== this.#rows) {
+      this.#rows = rows
+      this.#rowsMovedAt = this.#now()
+    }
+    this.#io.changed(view)
   }
 }

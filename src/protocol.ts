@@ -29,6 +29,8 @@ export type PluginView = HostView & {
 
 export type StartInput = { terminalId: string; title?: string; tunnel?: TunnelName }
 export type GuestInput = { id: string }
+/** The id of the suggestion, not of its guest: the guest's next suggestion has another one. */
+export type SuggestionInput = { id: string }
 
 declare module 'orca' {
   interface PluginRequests {
@@ -41,6 +43,8 @@ declare module 'orca' {
     'guest.approve': { input: GuestInput; output: PluginView }
     'guest.deny': { input: GuestInput; output: PluginView }
     'guest.kick': { input: GuestInput; output: PluginView }
+    'suggestion.copy': { input: SuggestionInput; output: PluginView }
+    'suggestion.dismiss': { input: SuggestionInput; output: PluginView }
   }
   interface PluginPanelEvents {
     'share.changed': PluginView
