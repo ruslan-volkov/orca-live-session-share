@@ -363,8 +363,10 @@ export class Share<C extends Connection = Connection> {
       this.#io.send(conn, { t: 'approved', terminal: { title: this.#terminal.title } })
       const frame = this.#latestFrame()
       if (frame) this.#io.send(conn, frame)
-      const { suggestion } = guest
-      if (suggestion) this.#io.send(conn, { t: 'suggestion', status: suggestion.status })
+      // What the host did with a suggestion is told once. Only one that still waits is said again.
+      if (guest.suggestion?.status === 'pending') {
+        this.#io.send(conn, { t: 'suggestion', status: 'pending' })
+      }
     }
   }
 

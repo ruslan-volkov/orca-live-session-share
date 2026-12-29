@@ -79,6 +79,7 @@ const STRINGS = {
   suggestionLabel: 'Suggest a prompt to the host',
   send: 'Send',
   suggestion: {
+    offline: 'You can send when the connection is back.',
     pending: 'The host has your suggestion. You can send another once they copy or dismiss it.',
     copied: 'The host copied your suggestion.',
     dismissed: 'The host dismissed your suggestion.',
@@ -151,7 +152,10 @@ new ResizeObserver(scrollToBottom).observe(screen)
 let watching = null
 /** What the host last said about this guest's suggestion: pending, copied or dismissed. */
 let suggestion = null
-/** The text that this page sent, until the host says what became of it. */
+/**
+ * The first text that this page sent and the host has not answered. The host takes the first and
+ * refuses a second, so its answer is about this one, whatever the field holds by then.
+ */
 let sent = null
 
 /** Only the host's word turns the field off, so a lost connection takes no text away. */
@@ -159,7 +163,8 @@ function showSuggestion() {
   const isPending = suggestion === 'pending'
   suggestionInput.disabled = isPending
   sendButton.disabled = isPending || !watching
-  suggestionStatus.textContent = STRINGS.suggestion[suggestion] ?? ''
+  const note = watching || isPending ? suggestion : 'offline'
+  suggestionStatus.textContent = STRINGS.suggestion[note] ?? ''
 }
 
 function setWatching(socket) {
@@ -243,7 +248,7 @@ suggestForm.addEventListener('submit', (event) => {
   const text = suggestionInput.value
   if (!watching || suggestion === 'pending' || text.trim() === '') return
   watching.send(JSON.stringify({ t: 'suggest', text }))
-  sent = text
+  sent ??= text
 })
 
 const savedName = sessionStorage.getItem('guest-name')

@@ -282,9 +282,10 @@ test('a guest who reloads the page finds the suggestion still with the host', as
   await expect(suggestionField(page)).toBeEditable()
 
   await page.reload()
-  await expect(page.getByText('The host copied your suggestion.')).toBeVisible()
+  await expect(terminalOf(page)).toHaveText(FIRST_TEXT)
   await expect(suggestionField(page)).toBeEditable()
   await expect(sendButton(page)).toBeEnabled()
+  await expect(page.getByText('The host copied your suggestion.')).toBeHidden()
 })
 
 test('a guest who loses the connection cannot send, and keeps what was typed', async ({
@@ -298,6 +299,7 @@ test('a guest who loses the connection cannot send, and keeps what was typed', a
   network.cut()
   await expect(statusOf(page)).toHaveText('Connection lost. Reconnecting')
   await expect(sendButton(page)).toBeDisabled()
+  await expect(page.getByText('You can send when the connection is back.')).toBeVisible()
   await expect(suggestionField(page)).toBeVisible()
   await expect(suggestionField(page)).toBeEditable()
   await suggestionField(page).press('End')
@@ -308,6 +310,7 @@ test('a guest who loses the connection cannot send, and keeps what was typed', a
   network.restore()
   await expect(statusOf(page)).toHaveText('Live, read-only')
   await expect(sendButton(page)).toBeEnabled()
+  await expect(page.getByText('You can send when the connection is back.')).toBeHidden()
   await expect(suggestionField(page)).toHaveValue('half a thought')
   expect(messages.filter(({ t }) => t === 'suggest')).toEqual([])
   expect(await host.suggestions()).toEqual([])
@@ -332,10 +335,57 @@ test('a suggestion that waits survives a lost connection, and the field stays of
   network.cut()
   await expect(statusOf(page)).toHaveText('Connection lost. Reconnecting')
   await expect(suggestionField(page)).toBeDisabled()
+  await expect(page.getByText('The host has your suggestion.')).toBeVisible()
   await host.dismiss('Ana')
   network.restore()
   await expect(statusOf(page)).toHaveText('Live, read-only')
   await expect(suggestionField(page)).toBeEditable()
   await expect(sendButton(page)).toBeEnabled()
   await expect(page.getByText('The host has your suggestion.')).toBeHidden()
+})
+
+test('a second send before the host answers the first loses no text', async ({ page, host }) => {
+  await watch(page, host)
+  // Both happen in one task of the page, so the host's answer to the first comes after the second.
+  await suggestionField(page).evaluate((field: HTMLInputElement) => {
+    field.value = 'run the tests'
+    field.form!.requestSubmit()
+    field.value = 'run the tests, then the linter'
+    field.form!.requestSubmit()
+  })
+  await expect(page.getByText('The host has your suggestion.')).toBeVisible()
+  expect(await host.suggestions()).toEqual([
+    { from: 'Ana', text: 'run the tests', status: 'pending' },
+  ])
+  await expect(suggestionField(page)).toHaveValue('run the tests, then the linter')
+
+  await host.dismiss('Ana')
+  await expect(suggestionField(page)).toBeEditable()
+  await expect(suggestionField(page)).toHaveValue('run the tests, then the linter')
+})
+
+test('a suggestion from another tab of the same guest leaves the draft in this one', async ({
+  page,
+  context,
+  host,
+}) => {
+  await watch(page, host)
+  const saved = await page.evaluate(() => ({ ...sessionStorage }))
+  const other = await context.newPage()
+  await other.addInitScript((items) => Object.assign(sessionStorage, items), saved)
+  await other.goto(host.link)
+  await expect(terminalOf(other)).toHaveText(FIRST_TEXT)
+
+  await suggestionField(page).fill('my draft')
+  await suggestionField(other).fill('run the tests')
+  await sendButton(other).click()
+  for (const tab of [page, other]) {
+    await expect(tab.getByText('The host has your suggestion.')).toBeVisible()
+    await expect(suggestionField(tab)).toBeDisabled()
+  }
+  await expect(suggestionField(page)).toHaveValue('my draft')
+  await expect(suggestionField(other)).toHaveValue('')
+  expect(await host.suggestions()).toEqual([
+    { from: 'Ana', text: 'run the tests', status: 'pending' },
+  ])
 })

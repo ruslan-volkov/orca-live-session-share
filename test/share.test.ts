@@ -539,7 +539,7 @@ describe('suggestion', () => {
   })
 
   for (const status of ['pending', 'copied'] as const) {
-    test(`stays ${status} while its guest is away, who is told so on return`, () => {
+    test(`stays ${status} while its guest is away, who is told on return only that one waits`, () => {
       const scene = setUpWatching()
       const sent = scene.send('npm test')
       if (status === 'copied') scene.share.copied(sent.id)
@@ -552,7 +552,7 @@ describe('suggestion', () => {
       assert.deepEqual(back.received, [
         { t: 'approved', terminal: { title: 'Fix the bug' } },
         frame,
-        told(status),
+        ...(status === 'pending' ? [told('pending')] : []),
       ])
     })
   }
