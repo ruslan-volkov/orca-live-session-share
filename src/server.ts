@@ -12,7 +12,11 @@ import type { Timers } from './ws.ts'
 
 const HELLO_TIMEOUT_MS = 5_000
 const PING_INTERVAL_MS = 25_000
-const MAX_GUEST_MESSAGE_BYTES = 1024
+/**
+ * The guest page's field holds a suggestion of 500 UTF-16 units, and JSON writes one unit as six
+ * bytes at most. 500 characters of any script take 2000 bytes.
+ */
+const MAX_GUEST_MESSAGE_BYTES = 4096
 const NONCE_PLACEHOLDER = /__NONCE__/g
 
 /** How `Share` reaches guests over the connections this server hands to it. */
