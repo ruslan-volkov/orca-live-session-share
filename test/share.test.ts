@@ -246,6 +246,12 @@ describe('hello', () => {
     ['falls back when only blank fillers are left', '\u3164\u115f\u1160\uffa0\u2800', 'Guest'],
     ['falls back when missing', undefined, 'Guest'],
     ['falls back when it is not text', { a: 1 }, 'Guest'],
+    ['removes characters that are drawn as nothing', 'A\ufe0fn\u034fa\u{e0100}', 'Ana'],
+    [
+      'joins no halves of a character into a hidden one',
+      'A\udb40\u200b\udc41na',
+      'A\ufffd\ufffdna',
+    ],
   ] satisfies [string, unknown, string][]) {
     test(`name: ${title}`, () => {
       const scene = setUp()
@@ -348,6 +354,13 @@ describe('suggestion', () => {
     ['removes zero-width characters', 'a\u200bb\u2060c\u00ad', 'abc'],
     ['leaves one space where a removed character stood between two', 'a \u200b b', 'a b'],
     ['removes blank fillers', 'a\u3164\u115f\u1160\uffa0\u2800b', 'ab'],
+    [
+      'removes characters that are drawn as nothing, which could hide a text from the host',
+      'a\ufe0f\u034f\u180b\u{e0041}\u{e0101}b',
+      'ab',
+    ],
+    ['makes a space of a line break that is a control character', 'a\u0085b', 'a b'],
+    ['joins no halves of a character into a hidden one', 'a\udb40\u200b\udc41b', 'a\ufffd\ufffdb'],
     ['keeps 500 characters, not half an emoji', '🦑'.repeat(600), '🦑'.repeat(500)],
     ['does not end on the space where it was cut', `${'x'.repeat(499)} y`, 'x'.repeat(499)],
     ['replaces half of a surrogate pair', 'a\ud83eb', 'a\ufffdb'],
@@ -376,6 +389,11 @@ describe('suggestion', () => {
         assert.ok(!isControl, `the control character U+${point.toString(16)}`)
       }
       assert.doesNotMatch(text, /[\p{Cf}\u2028\u2029]/u, 'a format character or a line separator')
+      assert.doesNotMatch(
+        text,
+        /[\p{Default_Ignorable_Code_Point}\u2800]/u,
+        'a character that is drawn as nothing',
+      )
       assert.doesNotMatch(text, /[^\S ]|^ | $| {2}/, 'whitespace other than single spaces inside')
       assert.equal(Buffer.from(text).toString(), text, 'the clipboard gets other characters')
       assert.ok(

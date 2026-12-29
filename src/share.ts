@@ -98,35 +98,35 @@ const GUEST_TRANSITIONS: Record<GuestStatus, Partial<Record<GuestEvent, GuestSta
 }
 
 /**
- * Control characters, line separators and format characters such as bidirectional overrides, any
- * of which would let a guest's text disguise what the host reads. Format characters and blank
- * fillers are invisible too, so a text made only of them would show as empty.
+ * What a person cannot see, or what changes how the rest is read: control characters, line
+ * separators, format characters such as bidirectional overrides, and the characters that Unicode
+ * draws as nothing, such as variation selectors and blank fillers. With any of them, a guest's text
+ * could hold more than the host reads. A text made only of them would show as empty.
  */
-const UNSAFE_IN_TEXT = /[\p{Cc}\p{Cf}\u2028\u2029\u115f\u1160\u2800\u3164\uffa0]/gu
+const UNSAFE_IN_TEXT = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029\u2800]/gu
+
+/**
+ * Half of a surrogate pair is replaced first. Otherwise the removal of what stands between two
+ * halves could join them into a character that is itself unsafe.
+ */
+const removeUnsafe = (text: string) => text.toWellFormed().replace(UNSAFE_IN_TEXT, '')
 
 /** The first `length` characters, and never half of one. */
 const cut = (text: string, length: number) => [...text].slice(0, length).join('').trimEnd()
 
 function cleanName(name: unknown) {
   if (typeof name !== 'string') return DEFAULT_NAME
-  const visible = name.replace(UNSAFE_IN_TEXT, '').trim()
-  return cut(visible, MAX_NAME_LENGTH) || DEFAULT_NAME
+  return cut(removeUnsafe(name).trim(), MAX_NAME_LENGTH) || DEFAULT_NAME
 }
 
 /**
  * One line that the host can paste in a terminal after reading it. A line break would press Enter
  * there and a control character could start an escape sequence, so whitespace becomes spaces
- * before the unsafe characters go. Half of a surrogate pair cannot be written as bytes, so the
- * clipboard would not get what the panel shows. An empty result means no suggestion.
+ * before the unsafe characters go. An empty result means no suggestion.
  */
 function cleanSuggestion(text: string) {
-  const line = text
-    .toWellFormed()
-    .replace(/\s+/g, ' ')
-    .replace(UNSAFE_IN_TEXT, '')
-    .replace(/ {2,}/g, ' ')
-    .trim()
-  return cut(line, MAX_SUGGESTION_LENGTH)
+  const line = removeUnsafe(text.replace(/\p{White_Space}+/gu, ' '))
+  return cut(line.replace(/ {2,}/g, ' ').trim(), MAX_SUGGESTION_LENGTH)
 }
 
 type Hello = { t: 'hello'; id: string; name: string }
