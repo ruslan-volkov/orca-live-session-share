@@ -430,6 +430,29 @@ describe('the link', () => {
   })
 })
 
+test('a double click on Approve shows the terminal only to the guest who was pressed', async (t) => {
+  let time = Date.now()
+  const { orca, link } = await liveShare(t, { now: () => time })
+  const ana = await openGuest(link, { id: guestId(1), name: 'Ana' })
+  assert.deepEqual(await ana.next(), { t: 'pending' })
+  const bo = await openGuest(link, { id: guestId(2), name: 'Bo' })
+  assert.deepEqual(await bo.next(), { t: 'pending' })
+  time += READING_TIME_MS
+
+  await orca.request('guest.approve', { id: guestId(1) })
+  time += 200
+  const { guests } = await orca.request('guest.approve', { id: guestId(2) })
+  assert.deepEqual(
+    guests.map(({ name, status }) => [name, status]),
+    [
+      ['Ana', 'approved'],
+      ['Bo', 'pending'],
+    ],
+  )
+  assert.equal((await ana.next()).t, 'approved')
+  assert.deepEqual(bo.unread, [])
+})
+
 describe('a suggestion', () => {
   const told = (status: string) => ({ t: 'suggestion', status })
   const suggest = (text: string) => JSON.stringify({ t: 'suggest', text })

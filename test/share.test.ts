@@ -206,6 +206,64 @@ describe('guest', () => {
     assert.equal(scene.share.view.guests[0].status, 'approved')
     assert.equal(conn.received.filter(({ t }) => t === 'approved').length, 1)
   })
+
+  describe('whose row has just moved', () => {
+    /** Ana, then Bo, who both wait to join, and Cy, who watches and can suggest a prompt. */
+    function setUpList() {
+      const scene = setUp()
+      const cy = scene.join(guestId(3), 'Cy')
+      scene.setTime(5_000)
+      scene.share.decide(guestId(3), 'approve')
+      const ana = scene.join(guestId(1), 'Ana')
+      const bo = scene.join(guestId(2), 'Bo')
+      scene.setTime(10_000)
+      const names = () => scene.share.view.guests.map(({ name, status }) => `${name} ${status}`)
+      return { ...scene, ana, bo, cy, names }
+    }
+
+    for (const [decision, first, second] of [
+      ['approve', ['Cy approved', 'Ana approved', 'Bo pending'], 'Bo approved'],
+      ['deny', ['Cy approved', 'Bo pending'], null],
+    ] as const) {
+      test(`is left alone by the second press of a double click on ${decision}`, () => {
+        const scene = setUpList()
+        scene.share.decide(guestId(1), decision)
+        for (const time of [10_000, 10_999]) {
+          scene.setTime(time)
+          scene.share.decide(guestId(2), decision)
+          assert.deepEqual(scene.names(), first)
+        }
+        assert.deepEqual(scene.bo.received, [{ t: 'pending' }])
+        scene.setTime(11_000)
+        scene.share.decide(guestId(2), decision)
+        assert.deepEqual(scene.names(), [...first.slice(0, -1), ...(second ? [second] : [])])
+      })
+    }
+
+    for (const [title, moveRow] of [
+      ['asks to join', ({ join }) => join(guestId(4), 'Di')],
+      ['who asked to join leaves', ({ share, ana }) => share.disconnected(ana)],
+      ['suggests a prompt', ({ share, cy }) => share.received(cy, suggest('ls'))],
+    ] satisfies [string, (scene: ReturnType<typeof setUpList>) => void][]) {
+      test(`is not let in by a press just after a guest ${title}`, () => {
+        const scene = setUpList()
+        moveRow(scene)
+        scene.setTime(10_999)
+        scene.share.decide(guestId(2), 'approve')
+        assert.deepEqual(scene.bo.received, [{ t: 'pending' }])
+        scene.setTime(11_000)
+        scene.share.decide(guestId(2), 'approve')
+        assert.equal(scene.bo.received.at(-1)!.t, 'screen')
+      })
+    }
+
+    test('is removed at once, so that no guest can hold off the press', () => {
+      const scene = setUpList()
+      scene.join(guestId(4), 'Di')
+      scene.share.decide(guestId(3), 'kick')
+      assert.equal(scene.cy.closedFor, 'kicked')
+    })
+  })
 })
 
 describe('hello', () => {
@@ -568,6 +626,26 @@ describe('suggestion', () => {
     scene.share.dismiss(copied.id)
     assert.equal(scene.slot(), null)
     assert.deepEqual(scene.conn.received, [])
+  })
+
+  test('is left alone by the second press of a double click on the one above it', () => {
+    const scene = setUpWatching()
+    const bo = scene.join(guestId(2), 'Bo')
+    scene.setTime(5_000)
+    scene.share.decide(guestId(2), 'approve')
+    const { id } = scene.send('npm test')
+    scene.share.received(bo, suggest('ls'))
+    const below = () => scene.share.view.guests[1].suggestion
+    const { id: idBelow } = below()!
+    scene.setTime(10_000)
+    scene.share.dismiss(id)
+    assert.equal(scene.slot(), null)
+    scene.setTime(10_999)
+    scene.share.dismiss(idBelow)
+    assert.equal(below()?.text, 'ls')
+    scene.setTime(11_000)
+    scene.share.dismiss(idBelow)
+    assert.equal(below(), null)
   })
 
   test('an id that names none changes nothing', () => {
