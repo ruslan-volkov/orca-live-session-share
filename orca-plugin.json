@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "live-session-share",
   "name": "Live Session Share",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Share one terminal, read-only, with people who join from their browser through a link. You approve each guest.",
   "repository": "https://github.com/ruslan-volkov/orca-live-session-share",
   "license": "MIT",
