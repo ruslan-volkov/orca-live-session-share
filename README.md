@@ -33,7 +33,7 @@ To remove the plugin, run `orca plugin uninstall ruslan-volkov.live-session-shar
 3. Press **Share** next to a terminal. The panel lists the terminals of the workspace that is open.
 4. Wait for the link. This usually takes a few seconds, but see [When Cloudflare is slow](#when-cloudflare-is-slow).
 5. Press **Copy link**, then send the link to your guests.
-6. When a guest asks to join, press **Approve** or **Deny**.
+6. When a guest asks to join, press **Approve** or **Deny**. These buttons do nothing for a second after the list changes, because another guest may have moved under your pointer.
 7. Press **Remove** to cut off one guest, or **Stop sharing** to end the share.
 
 While you share, Orca's status bar shows how many guests are watching.
@@ -50,7 +50,7 @@ The plugin never types in your terminal. It puts the text on your clipboard, and
 
 The guest learns that you copied or dismissed the suggestion, and can then send another one.
 
-For a second after a request to join or a suggestion comes or goes, **Copy** copies nothing and says so. A row may have moved under your pointer. Check the suggestion, then press **Copy** again.
+For a second after a request to join or a suggestion comes or goes, **Copy** copies nothing and says so, and **Dismiss** does nothing. A row may have moved under your pointer. Check the suggestion, then press the button again.
 
 `cloudflared` is Cloudflare's tunnel program, and it needs no account. The plugin downloads version 2026.12.2 (20 to 41 MB) from Cloudflare's GitHub releases, only when you press **Install cloudflared**. It checks the program's SHA-256 hash against the one in its own code, after the download and before every use. It never uses a `cloudflared` that is already on your computer.
 

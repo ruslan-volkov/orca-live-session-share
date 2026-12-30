@@ -353,7 +353,7 @@ test('a guest suggests a prompt, and is told what the host did with it', async (
     { from: 'Ana', text: 'run the tests', status: 'pending' },
   ])
 
-  await host.readAndCopy('Ana')
+  await host.copy('Ana')
   expect(host.clipboard).toEqual(['run the tests'])
   await expect(page.getByText('The host copied your suggestion.')).toBeVisible()
   await expect(suggestionField(page)).toBeEditable()
@@ -409,7 +409,7 @@ test('a guest who reloads the page finds the suggestion still with the host', as
   await expect(suggestionField(page)).toBeDisabled()
   await expect(sendButton(page)).toBeDisabled()
 
-  await host.readAndCopy('Ana')
+  await host.copy('Ana')
   await expect(page.getByText('The host copied your suggestion.')).toBeVisible()
   await expect(suggestionField(page)).toBeEditable()
 

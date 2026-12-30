@@ -3,7 +3,6 @@ import { connect, createServer } from 'node:net'
 import type { AddressInfo, Socket } from 'node:net'
 import { pipeline } from 'node:stream'
 import { test as base } from '@playwright/test'
-import { READING_TIME_MS } from '../src/share.ts'
 import { readFrames } from '../test-support/guests.ts'
 import { fakeOrca, loadPlugin, startShare } from '../test-support/orca.ts'
 
@@ -14,8 +13,7 @@ import { fakeOrca, loadPlugin, startShare } from '../test-support/orca.ts'
  */
 async function shareTerminal() {
   const orca = fakeOrca()
-  let readForMs = 0
-  const plugin = loadPlugin(orca, { now: () => Date.now() + readForMs })
+  const plugin = loadPlugin(orca)
   const { link } = await startShare(orca, {
     terminalId: 'term-1',
     title: 'Fix the bug',
@@ -49,11 +47,7 @@ async function shareTerminal() {
     deny: (name: string) => decide('deny', name),
     remove: (name: string) => decide('kick', name),
     suggestions,
-    /** Looks at the panel for as long as the plugin asks before a copy, then presses Copy. */
-    async readAndCopy(name: string) {
-      readForMs += READING_TIME_MS
-      await press('copy', name)
-    },
+    copy: (name: string) => press('copy', name),
     dismiss: (name: string) => press('dismiss', name),
     clipboard: orca.copied,
     /** Changes what the terminal shows. */

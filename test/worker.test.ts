@@ -464,6 +464,7 @@ describe('a suggestion', () => {
   async function watch(orca: FakeOrca, link: string, n = 1, name = 'Ana') {
     const guest = await openGuest(link, { id: guestId(n), name })
     await guest.next()
+    readForMs += READING_TIME_MS
     await orca.request('guest.approve', { id: guestId(n) })
     assert.equal((await guest.next()).t, 'approved')
     assert.equal((await guest.next()).t, 'screen')
@@ -769,6 +770,7 @@ describe('a suggestion', () => {
       await orca.request('suggestion.copy', { id: fromAna.id })
       await shows('Sharing: 2 guests, 1 waiting, 1 suggestion')
       await orca.request('guest.kick', { id: guestId(2) })
+      readForMs += READING_TIME_MS
       await orca.request('guest.deny', { id: guestId(3) })
       assert.equal((await shows('Sharing: 1 guest')).tone, 'success')
     })
