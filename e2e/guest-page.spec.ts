@@ -15,10 +15,16 @@ const suggestionField = (page: Page) =>
   page.getByRole('textbox', { name: 'Suggest a prompt to the host' })
 const sendButton = (page: Page) => page.getByRole('button', { name: 'Send' })
 
+/**
+ * Presses the button again until the page has asked. On a busy computer, Firefox sometimes gives a
+ * page that has just opened the mouseup of a click without its mousedown, so nothing is pressed.
+ */
 async function askToJoin(page: Page, name = 'Ana') {
   await nameField(page).fill(name)
-  await joinButton(page).click()
-  await expect(statusOf(page)).toHaveText('Waiting for the host')
+  await expect(async () => {
+    if (await joinButton(page).isVisible()) await joinButton(page).click({ timeout: 2_000 })
+    await expect(statusOf(page)).toHaveText('Waiting for the host', { timeout: 2_000 })
+  }).toPass({ timeout: 10_000 })
 }
 
 /** Opens the link as a guest whom the host approves. */
