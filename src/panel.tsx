@@ -39,14 +39,7 @@ import type { GuestView, Phase, Suggestion } from './share.ts'
 export type Workspace = OrcaEvents['workspace.changed']['context']
 export type Screen = (props: { view: PluginView }) => OrcaNode
 export type ScreenName =
-  | 'loading'
-  | 'unsupported'
-  | 'install'
-  | 'installing'
-  | 'pick'
-  | 'startingElsewhere'
-  | 'liveElsewhere'
-  | Exclude<Phase, 'idle'>
+  'loading' | 'unsupported' | 'install' | 'installing' | 'pick' | Exclude<Phase, 'idle'>
 
 /**
  * The latest view the worker sent, in an answer or in a post. Orca runs the panel again each time
@@ -220,6 +213,16 @@ function Terminals() {
   )
 }
 
+function isElsewhere({ terminal }: PluginView) {
+  const own = terminal?.workspace?.id
+  const here = read(workspace)?.workspaceId
+  return Boolean(own && here && own !== here)
+}
+
+const OwnWorkspace = ({ view: { terminal } }: { view: PluginView }) => (
+  <Text muted size="xs">{`In ${terminal?.workspace?.name}.`}</Text>
+)
+
 function TerminalsHere() {
   const focused = read(workspace)
   if (!focused || focused.terminals.length === 0) return null
@@ -248,36 +251,20 @@ const Title = ({ children }: WithChildren) => (
 )
 
 function Starting({ view }: { view: PluginView }) {
-  return (
-    <>
-      <Title>{view.terminal?.title}</Title>
-      <Opening view={view} />
-    </>
-  )
-}
-
-function StartingElsewhere({ view }: { view: PluginView }) {
+  const elsewhere = isElsewhere(view)
   return (
     <>
       <Stack gap="xs">
         <Title>{view.terminal?.title}</Title>
-        <Text muted size="xs">{`In ${view.terminal?.workspace?.name}.`}</Text>
+        {elsewhere && <OwnWorkspace view={view} />}
       </Stack>
-      <Opening view={view} />
-      <TerminalsHere />
-    </>
-  )
-}
-
-function Opening({ view }: { view: PluginView }) {
-  return (
-    <>
       {view.fastLink.state === 'opening' ? (
         <OpeningThroughPinggy />
       ) : (
         <OpeningThroughCloudflare view={view} />
       )}
       <Action onPress={() => send('share.stop')}>Cancel</Action>
+      {elsewhere && <TerminalsHere />}
     </>
   )
 }
@@ -340,14 +327,22 @@ function FastLinkOffer() {
   )
 }
 
-function Live({ view: { terminal, link, startedAt, guests, via } }: { view: PluginView }) {
+function Live({ view }: { view: PluginView }) {
+  const { terminal, link, startedAt, guests, via } = view
+  const elsewhere = isElsewhere(view)
+  const waiting = guests.filter(({ status }) => status === 'pending')
   const approved = guests.filter(({ status }) => status === 'approved')
+  // Oldest first, so that a new one goes below those the host is reading.
+  const suggestions = guests
+    .flatMap(({ name, suggestion }) => (suggestion ? [{ ...suggestion, from: name }] : []))
+    .toSorted((a, b) => a.sentAt - b.sentAt)
   return (
     <>
       <Stack gap="xs">
         <Title>
           {terminal?.title} <Badge tone="success">Live</Badge>
         </Title>
+        {elsewhere && <OwnWorkspace view={view} />}
         {startedAt && (
           <Text muted size="xs">
             Read-only. Started <RelativeTime at={startedAt} />
@@ -356,55 +351,18 @@ function Live({ view: { terminal, link, startedAt, guests, via } }: { view: Plug
       </Stack>
       {link && <ShareLink link={link} />}
       {via === 'pinggy' && startedAt && <PinggyLimits startedAt={startedAt} />}
-      <GuestRequests guests={guests} />
+      {waiting.length > 0 && <Waiting guests={waiting} />}
+      {suggestions.length > 0 && <Suggestions suggestions={suggestions} />}
       {approved.length > 0 && <Approved guests={approved} />}
       {guests.length === 0 && (
         <Text muted>
           No guests right now. People who open the link and ask to join appear here.
         </Text>
       )}
-      <StopSharing />
-    </>
-  )
-}
-
-function LiveElsewhere({ view: { terminal, guests } }: { view: PluginView }) {
-  const watching = guests.filter(
-    ({ status, connections }) => status === 'approved' && connections > 0,
-  ).length
-  return (
-    <>
-      <Stack gap="xs">
-        <Title>
-          {terminal?.title} <Badge tone="success">Live</Badge>
-        </Title>
-        <Text muted size="xs">
-          {`In ${terminal?.workspace?.name}. Guests watching: ${watching}.`}
-        </Text>
-      </Stack>
-      <GuestRequests guests={guests} />
-      <StopSharing />
-      <TerminalsHere />
-    </>
-  )
-}
-
-const StopSharing = () => (
-  <Action icon="stop" tone="danger" onPress={() => send('share.stop')}>
-    Stop sharing
-  </Action>
-)
-
-function GuestRequests({ guests }: { guests: GuestView[] }) {
-  const waiting = guests.filter(({ status }) => status === 'pending')
-  // Oldest first, so that a new one goes below those the host is reading.
-  const suggestions = guests
-    .flatMap(({ name, suggestion }) => (suggestion ? [{ ...suggestion, from: name }] : []))
-    .toSorted((a, b) => a.sentAt - b.sentAt)
-  return (
-    <>
-      {waiting.length > 0 && <Waiting guests={waiting} />}
-      {suggestions.length > 0 && <Suggestions suggestions={suggestions} />}
+      <Action icon="stop" tone="danger" onPress={() => send('share.stop')}>
+        Stop sharing
+      </Action>
+      {elsewhere && <TerminalsHere />}
     </>
   )
 }
@@ -541,9 +499,7 @@ const SCREENS: Record<ScreenName, Screen> = {
   installing: () => <Spinner label="Downloading cloudflared" />,
   pick: Pick,
   starting: Starting,
-  startingElsewhere: StartingElsewhere,
   live: Live,
-  liveElsewhere: LiveElsewhere,
   stopping: () => <Spinner label="Stopping the share" />,
 }
 
@@ -554,29 +510,15 @@ const IDLE_SCREENS: Record<BinaryState['state'], ScreenName> = {
   ready: 'pick',
 }
 
-const ELSEWHERE_SCREENS: Record<Exclude<Phase, 'idle'>, ScreenName> = {
-  starting: 'startingElsewhere',
-  live: 'liveElsewhere',
-  stopping: 'stopping',
-}
-
-function isElsewhere({ terminal }: PluginView, focused: Workspace) {
-  const own = terminal?.workspace?.id
-  const here = focused?.workspaceId
-  return Boolean(own && here && own !== here)
-}
-
-function screenOf(current: PluginView | null, focused: Workspace): ScreenName {
+function screenOf(current: PluginView | null): ScreenName {
   if (!current) return 'loading'
-  const { phase, tunnel } = current
-  if (phase === 'idle') return IDLE_SCREENS[tunnel.state]
-  return isElsewhere(current, focused) ? ELSEWHERE_SCREENS[phase] : phase
+  return current.phase === 'idle' ? IDLE_SCREENS[current.tunnel.state] : current.phase
 }
 
 export default function Panel() {
   const current = read(view)
   const problem = read(notice)
-  const Screen = SCREENS[screenOf(current, read(workspace))]
+  const Screen = SCREENS[screenOf(current)]
   return (
     <Stack>
       {problem && (

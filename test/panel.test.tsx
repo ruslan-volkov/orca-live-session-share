@@ -490,41 +490,38 @@ describe('a share, while the host works in another workspace,', () => {
   const ONE_AT_A_TIME =
     /^One share runs at a time\. Stop the current one to share a terminal here\.$/
 
-  test('names its own, and shows what the host can do about it there', async () => {
+  test('names its own, and keeps all that the host has there', async () => {
     await open(view, { context: OTHER_WORKSPACE })
     assert.deepEqual(headings(), [
       'Fix the bug Live',
       'Waiting for your approval',
       'Suggested prompts',
+      'Guests',
       'other-project',
     ])
-    assert.ok(shows(/^In my-project\. Guests watching: 1\.$/), 'Ana waits and Cy is away')
+    assert.ok(shows(/^In my-project\.$/))
+    assert.equal(panel.valueOf({ type: 'Input' }), LINK)
     const requests = ['Approve', 'Deny', 'Copy', 'Dismiss', 'Copy', 'Dismiss']
-    assert.deepEqual(buttons(), [...requests, 'Stop sharing'])
-    assert.equal(panel.find({ type: 'Input' }), null, 'no link')
-    assert.equal(panel.find({ type: 'List', label: 'Guests approved' }), null)
+    assert.deepEqual(buttons(), ['Copy link', ...requests, 'Remove', 'Remove', 'Stop sharing'])
   })
 
   test('lists the terminals here below it, and says why none can be shared', async () => {
     await open(VIEWS.live, { context: OTHER_WORKSPACE })
     assert.deepEqual(headings(), ['Fix the bug Live', 'other-project'])
-    assert.ok(shows(/^In my-project\. Guests watching: 0\.$/))
     assert.ok(shows(ONE_AT_A_TIME))
     assert.deepEqual(
       panel.findAll({ type: 'ListItem' }).map(({ text }) => text.trim()),
       ['npm run dev', 'Terminal 2'],
     )
-    assert.deepEqual(buttons(), ['Stop sharing'])
+    assert.deepEqual(buttons(), ['Copy link', 'Stop sharing'])
     const drawn = JSON.stringify(panel.tree())
     assert.ok(drawn.indexOf('Stop sharing') < drawn.indexOf('other-project'))
   })
 
-  test('has the whole panel again once the host is back', async () => {
+  test('is drawn as before once the host is back', async () => {
     await open(view)
     const before = panel.tree()
-    assert.equal(panel.valueOf({ type: 'Input' }), LINK)
     await focus(OTHER_WORKSPACE)
-    assert.equal(panel.find({ type: 'Input' }), null)
     assert.ok(shows('other-project'))
     await focus(WORKSPACE)
     assert.deepEqual(panel.tree(), before)
@@ -533,6 +530,7 @@ describe('a share, while the host works in another workspace,', () => {
   for (const [text, target, request] of [
     ['Approve', WAITING.id, 'guest.approve'],
     ['Deny', WAITING.id, 'guest.deny'],
+    ['Remove', WITH_SUGGESTION.id, 'guest.kick'],
     ['Copy', WITH_SUGGESTION.suggestion.id, 'suggestion.copy'],
     ['Dismiss', WITH_SUGGESTION.suggestion.id, 'suggestion.dismiss'],
   ] as const) {
@@ -553,10 +551,12 @@ describe('a share, while the host works in another workspace,', () => {
     assert.ok(!shows(ONE_AT_A_TIME))
   })
 
-  test('shows no costs of a Pinggy link, which it does not show either', async () => {
-    await open(VIEWS.liveFast, { context: OTHER_WORKSPACE })
-    assert.deepEqual(callouts(), [])
-    assert.ok(!shows(/Pinggy/))
+  test('says what a Pinggy link costs and when it stops', async () => {
+    await open(VIEWS.liveFast)
+    const costs = callouts()
+    assert.equal(costs.length, 1)
+    await focus(OTHER_WORKSPACE)
+    assert.deepEqual(callouts(), costs)
   })
 
   test('that waits for its link still offers the one through Pinggy', async () => {
@@ -597,7 +597,7 @@ describe('a share, while the host works in another workspace,', () => {
   test('is told apart by the id of its workspace, also when both have one name', async () => {
     await open(VIEWS.live, { context: { ...OTHER_WORKSPACE, displayName: 'my-project' } })
     assert.deepEqual(headings(), ['Fix the bug Live', 'my-project'])
-    assert.equal(panel.find({ type: 'Input' }), null)
+    assert.ok(shows(ONE_AT_A_TIME))
   })
 
   test('is drawn with the longest names and lists', async () => {
@@ -610,7 +610,7 @@ describe('a share, while the host works in another workspace,', () => {
     }))
     const context = { ...OTHER_WORKSPACE, displayName: title, terminals }
     await open({ ...VIEWS.live, guests }, { context })
-    assert.equal(panel.findAll({ type: 'ListItem' }).length, 70)
+    assert.equal(panel.findAll({ type: 'ListItem' }).length, 90)
   })
 
   for (const [when, workspace, context] of [
@@ -623,11 +623,11 @@ describe('a share, while the host works in another workspace,', () => {
       { ...WORKSPACE, displayName: 'renamed' },
     ],
   ] satisfies [string, NonNullable<PluginView['terminal']>['workspace'], Workspace][]) {
-    test(`keeps the whole panel when ${when}`, async () => {
+    test(`is not marked as another one's when ${when}`, async () => {
       const current = { ...view, terminal: { ...view.terminal, workspace } }
       await open(current)
       const live = panel.tree()
-      assert.equal(panel.valueOf({ type: 'Input' }), LINK)
+      assert.ok(!shows(/^In my-project/))
       await focus(context)
       assert.deepEqual(panel.tree(), live)
 

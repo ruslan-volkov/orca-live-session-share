@@ -38,7 +38,7 @@ To remove the plugin, run `orca plugin uninstall ruslan-volkov.live-session-shar
 
 While you share, Orca's status bar shows how many guests are watching.
 
-The share goes on when you open another workspace. The panel then names the workspace that the share belongs to. You can still approve guests, use their suggestions, and stop the share. To copy the link or remove a guest, go back to the share's own workspace. Version 0.1.0 shows the same panel in every workspace.
+The share goes on when you open another workspace. The panel stays the same there, and also names the workspace that the share belongs to. Version 0.1.0 does not name it.
 
 The panel also lists the terminals of the workspace that is open. To share one of them, stop the current share first.
 

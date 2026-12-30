@@ -37,6 +37,7 @@ export default defineCheck({
   liveWithSuggestions: scenario(VIEWS.suggestions),
   liveWithLongestSuggestion: scenario(VIEWS.longestSuggestion),
   liveElsewhere: scenario(VIEWS.live, OTHER_WORKSPACE),
+  liveFastElsewhere: scenario(VIEWS.liveFast, OTHER_WORKSPACE),
   liveElsewhereWithSuggestions: scenario(VIEWS.suggestions, OTHER_WORKSPACE),
   liveElsewhereWithoutTerminal: scenario(VIEWS.guests, { ...OTHER_WORKSPACE, terminals: [] }),
   stopping: scenario(VIEWS.stopping),
