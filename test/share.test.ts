@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { Share } from '../src/share.ts'
-import type { EndReason, Frame, HostMessage, HostView, Phase } from '../src/share.ts'
+import type { EndReason, Frame, HostMessage, HostView, Phase, Terminal } from '../src/share.ts'
 import { guestId } from '../test-support/guests.ts'
 
-const terminal = { id: 'term-1', title: 'Fix the bug' }
+const terminal: Terminal = {
+  id: 'term-1',
+  title: 'Fix the bug',
+  workspace: { id: 'workspace-1', name: 'my-project' },
+}
 const frame: Frame = { t: 'screen', lines: ['$ ready'] }
 const client = { country: 'FR', userAgent: 'Phone' }
 const hello = (id: string, name?: unknown) => JSON.stringify({ t: 'hello', guest: id, name })

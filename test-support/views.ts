@@ -81,7 +81,11 @@ const missing = {
 const starting = {
   ...idle,
   phase: 'starting',
-  terminal: { id: 'term-1', title: 'Fix the bug' },
+  terminal: {
+    id: 'term-1',
+    title: 'Fix the bug',
+    workspace: { id: 'workspace-1', name: 'my-project' },
+  },
   requestedAt: now - 5 * MINUTE,
 } satisfies PluginView
 const live = {
@@ -151,4 +155,11 @@ export const WORKSPACE: NonNullable<Workspace> = {
     { id: 'term-2' },
     { id: 'term-3', title: 'zsh' },
   ],
+}
+
+export const OTHER_WORKSPACE: NonNullable<Workspace> = {
+  workspaceId: 'workspace-2',
+  branch: 'main',
+  displayName: 'other-project',
+  terminals: [{ id: 'term-8', title: 'npm run dev' }, { id: 'term-9' }],
 }

@@ -164,6 +164,12 @@ function Pick({ view: { lastError } }: { view: PluginView }) {
   )
 }
 
+const titled = (terminals: NonNullable<Workspace>['terminals']) =>
+  terminals.map(({ id, title }, index) => ({
+    terminalId: id,
+    title: title?.trim() || `Terminal ${index + 1}`,
+  }))
+
 function Terminals() {
   const focused = read(workspace)
   if (!focused) {
@@ -184,15 +190,11 @@ function Terminals() {
       />
     )
   }
-  const terminals = focused.terminals.map(({ id, title }, index) => ({
-    terminalId: id,
-    title: title?.trim() || `Terminal ${index + 1}`,
-  }))
   return (
     <Stack gap="xs">
       <Heading level={3}>{focused.displayName}</Heading>
       <List label="Terminals">
-        {terminals.map(({ terminalId, title }) => (
+        {titled(focused.terminals).map(({ terminalId, title }) => (
           <ListItem key={terminalId} icon="terminal">
             <Row justify="between">
               <Text truncate>{title}</Text>
@@ -211,6 +213,36 @@ function Terminals() {
   )
 }
 
+function isElsewhere({ terminal }: PluginView) {
+  const own = terminal?.workspace?.id
+  const here = read(workspace)?.workspaceId
+  return Boolean(own && here && own !== here)
+}
+
+const OwnWorkspace = ({ view: { terminal } }: { view: PluginView }) => (
+  <Text muted size="xs">{`In ${terminal?.workspace?.name}.`}</Text>
+)
+
+function TerminalsHere() {
+  const focused = read(workspace)
+  if (!focused || focused.terminals.length === 0) return null
+  return (
+    <Stack gap="xs">
+      <Heading level={3}>{focused.displayName}</Heading>
+      <Text muted size="xs">
+        One share runs at a time. Stop the current one to share a terminal here.
+      </Text>
+      <List label="Terminals">
+        {titled(focused.terminals).map(({ terminalId, title }) => (
+          <ListItem key={terminalId} icon="terminal">
+            <Text truncate>{title}</Text>
+          </ListItem>
+        ))}
+      </List>
+    </Stack>
+  )
+}
+
 /** A heading that breaks a long word, such as a path. A plain `Heading` lets it overflow. */
 const Title = ({ children }: WithChildren) => (
   <Heading level={2}>
@@ -219,15 +251,20 @@ const Title = ({ children }: WithChildren) => (
 )
 
 function Starting({ view }: { view: PluginView }) {
+  const elsewhere = isElsewhere(view)
   return (
     <>
-      <Title>{view.terminal?.title}</Title>
+      <Stack gap="xs">
+        <Title>{view.terminal?.title}</Title>
+        {elsewhere && <OwnWorkspace view={view} />}
+      </Stack>
       {view.fastLink.state === 'opening' ? (
         <OpeningThroughPinggy />
       ) : (
         <OpeningThroughCloudflare view={view} />
       )}
       <Action onPress={() => send('share.stop')}>Cancel</Action>
+      {elsewhere && <TerminalsHere />}
     </>
   )
 }
@@ -290,7 +327,9 @@ function FastLinkOffer() {
   )
 }
 
-function Live({ view: { terminal, link, startedAt, guests, via } }: { view: PluginView }) {
+function Live({ view }: { view: PluginView }) {
+  const { terminal, link, startedAt, guests, via } = view
+  const elsewhere = isElsewhere(view)
   const waiting = guests.filter(({ status }) => status === 'pending')
   const approved = guests.filter(({ status }) => status === 'approved')
   // Oldest first, so that a new one goes below those the host is reading.
@@ -303,6 +342,7 @@ function Live({ view: { terminal, link, startedAt, guests, via } }: { view: Plug
         <Title>
           {terminal?.title} <Badge tone="success">Live</Badge>
         </Title>
+        {elsewhere && <OwnWorkspace view={view} />}
         {startedAt && (
           <Text muted size="xs">
             Read-only. Started <RelativeTime at={startedAt} />
@@ -322,6 +362,7 @@ function Live({ view: { terminal, link, startedAt, guests, via } }: { view: Plug
       <Action icon="stop" tone="danger" onPress={() => send('share.stop')}>
         Stop sharing
       </Action>
+      {elsewhere && <TerminalsHere />}
     </>
   )
 }

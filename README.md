@@ -20,8 +20,8 @@ The first run installs nothing. Orca lists the access that the plugin asks for, 
 | What you approve | What the plugin does with it |
 |---|---|
 | Read the output of your terminals, local and SSH | Reads the terminal you share, and no other. |
-| Read your projects and workspaces (names, branches, paths, and agent status) and the terminals in them | Lists the terminals you can share, and ends the share when its terminal closes. |
-| Show desktop notifications | Tells you when a guest asks to join. |
+| Read your projects and workspaces (names, branches, paths, and agent status) and the terminals in them | Lists the terminals you can share, shows you which workspace the share belongs to, and ends the share when its terminal closes. |
+| Show desktop notifications | Tells you when a guest asks to join or suggests a prompt. |
 | Run its own code, with your user account's access | Runs a web server on `127.0.0.1` for the guest page, and `cloudflared` to give it a public link. Runs your system's clipboard program for **Copy link** and for **Copy** beside a suggestion, and `/usr/bin/ssh` only if you ask for a Pinggy link. |
 
 To remove the plugin, run `orca plugin uninstall ruslan-volkov.live-session-share`. Then delete its `cloudflared` copy, which is in the `live-session-share` folder of your user cache folder (`Library/Caches` on macOS, `.cache` on most Linux systems).
@@ -37,6 +37,10 @@ To remove the plugin, run `orca plugin uninstall ruslan-volkov.live-session-shar
 7. Press **Remove** to cut off one guest, or **Stop sharing** to end the share.
 
 While you share, Orca's status bar shows how many guests are watching.
+
+The share goes on when you open another workspace. The panel stays the same there, and also names the workspace that the share belongs to. Version 0.1.0 does not name it.
+
+The panel also lists the terminals of the workspace that is open. To share one of them, stop the current share first.
 
 ## Use a guest's suggestion
 
@@ -92,7 +96,7 @@ The share keeps waiting for Cloudflare while Pinggy starts, and the first link t
 
 ## Limits
 
-- You can run one share at a time, with up to 20 guests on its list. Guests who wait for approval count, and so do approved guests who have left. Press **Remove** to free a place.
+- You can run one share at a time, in all your workspaces together, with up to 20 guests on its list. Guests who wait for approval count, and so do approved guests who have left. Press **Remove** to free a place.
 - Guests see at most the last 200 lines of the terminal, updated about twice a second.
 - A suggestion is one line of at most 500 characters. Line breaks become spaces. Each guest can have one suggestion with you at a time, and cannot take it back.
 - An emoji that is made of several joined parts comes apart in a suggestion or a guest's name, because the plugin removes the invisible characters that join them.

@@ -46,6 +46,8 @@ type Status = Required<Pick<HostParams<'statusBar.update'>, 'text' | 'tone' | 't
 
 const MAX_LINES = 200
 const MAX_TITLE_LENGTH = 100
+/** Orca takes a tooltip of at most 256 characters. The longest title leaves 71 for this name. */
+const MAX_WORKSPACE_NAME_LENGTH = 60
 const NOTIFICATION_INTERVAL_MS = 30_000
 const GUEST_PAGE = readFileSync(new URL('../guest/index.html', import.meta.url), 'utf8')
 
@@ -76,7 +78,7 @@ const codedError = (code: HostErrorCode, message: string) =>
 
 const invalidParams = (message: string) => codedError('invalid_params', message)
 
-function parseTerminal(input: unknown): Terminal {
+function parseTerminal(input: unknown): Omit<Terminal, 'workspace'> {
   const { terminalId, title = '' } = (input ?? {}) as { terminalId?: unknown; title?: unknown }
   if (typeof terminalId !== 'string' || terminalId === '') {
     throw invalidParams('terminalId must be a non-empty string.')
@@ -104,11 +106,14 @@ const isListed = (terminals: { id: string }[], terminalId: string) =>
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
 
+const placeOf = ({ title, workspace }: Terminal) =>
+  workspace ? `"${title}" in ${workspace.name}` : `"${title}"`
+
 function statusOf({ phase, terminal, lastError, guests }: HostView): Status {
   const watching = guests.filter((g) => g.status === 'approved' && g.connections > 0).length
   const waiting = guests.filter((g) => g.status === 'pending').length
   const suggested = guests.filter((g) => g.suggestion?.status === 'pending').length
-  const sharing = `Sharing "${terminal?.title}"`
+  const place = terminal && placeOf(terminal)
   switch (phase) {
     case 'idle':
       return {
@@ -122,13 +127,13 @@ function statusOf({ phase, terminal, lastError, guests }: HostView): Status {
       return {
         text: 'Starting share',
         tone: 'accent',
-        tooltip: `Opening the public link to "${terminal?.title}". This takes a few seconds, sometimes a few minutes.`,
+        tooltip: `Opening the public link to ${place}. This takes a few seconds, sometimes a few minutes.`,
       }
     case 'stopping':
-      return { text: 'Stopping share', tone: 'accent', tooltip: `${sharing}.` }
+      return { text: 'Stopping share', tone: 'accent', tooltip: `Sharing ${place}.` }
     case 'live': {
       const text = [`Sharing: ${plural(watching, 'guest')}`]
-      const tooltip = [`${sharing}.`]
+      const tooltip = [`Sharing ${place}.`]
       if (waiting > 0) {
         text.push(`${waiting} waiting`)
         tooltip.push(`${plural(waiting, 'guest')} waiting for approval.`)
@@ -322,21 +327,25 @@ export function createPlugin(
     orca.host.call('terminal.read', { terminalId, maxLines: MAX_LINES })
 
   /** The workspace that lists this terminal, or null when it is not the focused one. */
-  async function workspaceOf(terminalId: string): Promise<string | null> {
+  async function workspaceOf(terminalId: string): Promise<Terminal['workspace']> {
     const context = await orca.host.call('workspace.readContext').catch(() => null)
-    return (isListed(context?.terminals ?? [], terminalId) && context?.workspaceId) || null
+    if (!context?.workspaceId || !isListed(context.terminals, terminalId)) return null
+    const name = context.displayName.trim().slice(0, MAX_WORKSPACE_NAME_LENGTH)
+    return { id: context.workspaceId, name }
   }
 
   /** Ends the share when its terminal is closed, watched or not. */
-  function watchTerminal(terminal: Terminal, workspaceId: string | null) {
-    if (!workspaceId) {
+  function watchTerminal({ id, workspace }: Terminal) {
+    if (!workspace) {
       log('terminal: not in the focused workspace, so closing it will not end the share')
       return { stop() {} }
     }
     return createTerminalWatch({
       async isOpen() {
-        const { terminals, truncated } = await orca.host.call('terminal.list', { workspaceId })
-        return truncated || isListed(terminals, terminal.id)
+        const { terminals, truncated } = await orca.host.call('terminal.list', {
+          workspaceId: workspace.id,
+        })
+        return truncated || isListed(terminals, id)
       },
       onClosed: () =>
         stop('terminal-closed', {
@@ -350,13 +359,13 @@ export function createPlugin(
   /**
    * Rejects when a share of this terminal could not work. Resolves with the terminal's workspace.
    */
-  async function checkStart(terminal: Terminal, kind: TunnelKind) {
+  async function checkStart(terminalId: string, kind: TunnelKind) {
     const { state } = await binary.check()
     if (kind.needsBinary && state !== 'ready') throw codedError('action_failed', NOT_READY[state])
-    await readTerminal(terminal.id).catch((error) => {
+    await readTerminal(terminalId).catch((error) => {
       throw codedError('action_failed', `Orca cannot read this terminal: ${error.message}`)
     })
-    return workspaceOf(terminal.id)
+    return workspaceOf(terminalId)
   }
 
   function createTunnel(via: TunnelName) {
@@ -366,12 +375,13 @@ export function createPlugin(
   }
 
   /** Resolves once the share is starting. A stop during the checks cancels the start. */
-  async function start(terminal: Terminal, via: TunnelName) {
+  async function start(target: Omit<Terminal, 'workspace'>, via: TunnelName) {
     const { signal } = checks
-    const workspaceId = await checkStart(terminal, tunnels[via])
+    const workspace = await checkStart(target.id, tunnels[via])
     if (signal.aborted) return teardown
     if (run) throw codedError('conflict', `Cannot start a share that is ${share.view.phase}.`)
 
+    const terminal = { ...target, workspace }
     const server = createShareServer({
       share,
       page: GUEST_PAGE,
@@ -385,7 +395,7 @@ export function createPlugin(
       onClosed: ({ message }) => stop('terminal-closed', { code: 'terminal-closed', message }),
       timers,
     })
-    const watch = watchTerminal(terminal, workspaceId)
+    const watch = watchTerminal(terminal)
     const race = createLinkRace({
       origin: server.listen(),
       createTunnel,

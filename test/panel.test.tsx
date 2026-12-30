@@ -7,6 +7,7 @@ import type { PluginView } from '../src/protocol.ts'
 import {
   AWAY,
   LINK,
+  OTHER_WORKSPACE,
   VIEWS,
   WAITING,
   WATCHING,
@@ -474,6 +475,175 @@ describe('a live share', () => {
       assert.deepEqual(callouts(), [['danger', undefined, gone]])
       assert.ok(!isMarked(waits.suggestion))
     })
+  })
+})
+
+describe('a share, while the host works in another workspace,', () => {
+  const view = VIEWS.suggestions
+  const focus = (context: Workspace) => panel.emit('workspace.changed', { context })
+  const headings = () => panel.findAll({ type: 'Heading' }).map(({ text }) => text)
+  const row = (id: string) => panel.find({ type: 'ListItem', testId: id })
+  const inside = (id: string, text: string) =>
+    panel
+      .findAll({ type: 'Button', text })
+      .find(({ path }) => path.startsWith(`${row(id)!.path}/`))!
+  const ONE_AT_A_TIME =
+    /^One share runs at a time\. Stop the current one to share a terminal here\.$/
+
+  test('names its own, and keeps all that the host has there', async () => {
+    await open(view, { context: OTHER_WORKSPACE })
+    assert.deepEqual(headings(), [
+      'Fix the bug Live',
+      'Waiting for your approval',
+      'Suggested prompts',
+      'Guests',
+      'other-project',
+    ])
+    assert.ok(shows(/^In my-project\.$/))
+    assert.equal(panel.valueOf({ type: 'Input' }), LINK)
+    const requests = ['Approve', 'Deny', 'Copy', 'Dismiss', 'Copy', 'Dismiss']
+    assert.deepEqual(buttons(), ['Copy link', ...requests, 'Remove', 'Remove', 'Stop sharing'])
+  })
+
+  test('lists the terminals here below it, and says why none can be shared', async () => {
+    await open(VIEWS.live, { context: OTHER_WORKSPACE })
+    assert.deepEqual(headings(), ['Fix the bug Live', 'other-project'])
+    assert.ok(shows(ONE_AT_A_TIME))
+    assert.deepEqual(
+      panel.findAll({ type: 'ListItem' }).map(({ text }) => text.trim()),
+      ['npm run dev', 'Terminal 2'],
+    )
+    assert.deepEqual(buttons(), ['Copy link', 'Stop sharing'])
+    const drawn = JSON.stringify(panel.tree())
+    assert.ok(drawn.indexOf('Stop sharing') < drawn.indexOf('other-project'))
+  })
+
+  test('is drawn as before once the host is back', async () => {
+    await open(view)
+    const before = panel.tree()
+    await focus(OTHER_WORKSPACE)
+    assert.ok(shows('other-project'))
+    await focus(WORKSPACE)
+    assert.deepEqual(panel.tree(), before)
+  })
+
+  for (const [text, target, request] of [
+    ['Approve', WAITING.id, 'guest.approve'],
+    ['Deny', WAITING.id, 'guest.deny'],
+    ['Remove', WITH_SUGGESTION.id, 'guest.kick'],
+    ['Copy', WITH_SUGGESTION.suggestion.id, 'suggestion.copy'],
+    ['Dismiss', WITH_SUGGESTION.suggestion.id, 'suggestion.dismiss'],
+  ] as const) {
+    test(`takes ${text}, and stays on the screen`, async () => {
+      await open(view, { context: OTHER_WORKSPACE, [request]: VIEWS.live })
+      await panel.press(inside(target, text))
+      assert.deepEqual(sent(), [[request, { id: target }]])
+      assert.deepEqual(headings(), ['Fix the bug Live', 'other-project'])
+    })
+  }
+
+  test('can be stopped, which frees the terminals here', async () => {
+    await open(view, { context: OTHER_WORKSPACE, 'share.stop': VIEWS.idle })
+    await panel.press(button('Stop sharing')!)
+    assert.deepEqual(sent(), [['share.stop']])
+    assert.deepEqual(headings(), ['Share a terminal', 'other-project'])
+    assert.deepEqual(buttons(), ['Share', 'Share'])
+    assert.ok(!shows(ONE_AT_A_TIME))
+  })
+
+  test('says what a Pinggy link costs and when it stops', async () => {
+    await open(VIEWS.liveFast)
+    const costs = callouts()
+    assert.equal(costs.length, 1)
+    await focus(OTHER_WORKSPACE)
+    assert.deepEqual(callouts(), costs)
+  })
+
+  test('that waits for its link still offers the one through Pinggy', async () => {
+    await open(VIEWS.startingSlowly, {
+      context: OTHER_WORKSPACE,
+      'share.useFastLink': VIEWS.startingFast,
+      'share.stop': VIEWS.idle,
+    })
+    assert.deepEqual(headings(), ['Fix the bug', 'Cloudflare is slow right now', 'other-project'])
+    assert.ok(shows(/^In my-project\.$/))
+    assert.deepEqual(times(), [VIEWS.startingSlowly.requestedAt])
+    assert.ok(shows(ONE_AT_A_TIME))
+    assert.ok(shows('Terminal 2'))
+    assert.deepEqual(buttons(), ['Get a link now', 'Cancel'])
+
+    await panel.press(button('Get a link now')!)
+    assert.equal(panel.find({ type: 'Spinner' })!.label, 'Opening the link through Pinggy')
+    assert.deepEqual(headings(), ['Fix the bug', 'other-project'])
+    await panel.press(button('Cancel')!)
+    assert.deepEqual(sent(), [['share.useFastLink'], ['share.stop']])
+    assert.deepEqual(buttons(), ['Share', 'Share'])
+  })
+
+  test('says nothing about a workspace that has no terminal', async () => {
+    await open(VIEWS.live, { context: { ...OTHER_WORKSPACE, terminals: [] } })
+    for (const [current, title] of [
+      [VIEWS.live, 'Fix the bug Live'],
+      [VIEWS.starting, 'Fix the bug'],
+    ] as const) {
+      await panel.post('share.changed', current)
+      assert.deepEqual(headings(), [title])
+      assert.ok(shows(/^In my-project\./))
+      assert.ok(!shows(ONE_AT_A_TIME))
+      assert.equal(panel.find({ type: 'EmptyState' }), null)
+    }
+  })
+
+  test('is told apart by the id of its workspace, also when both have one name', async () => {
+    await open(VIEWS.live, { context: { ...OTHER_WORKSPACE, displayName: 'my-project' } })
+    assert.deepEqual(headings(), ['Fix the bug Live', 'my-project'])
+    assert.ok(shows(ONE_AT_A_TIME))
+  })
+
+  test('is drawn with the longest names and lists', async () => {
+    const title = 'x'.repeat(512)
+    const terminals = Array.from({ length: 50 }, (_, n) => ({ id: `term-${n}`, title }))
+    const guests = Array.from({ length: 20 }, (_, n) => ({
+      ...VIEWS.longestSuggestion.guests[0],
+      id: `guest-${n}`,
+      suggestion: { ...VIEWS.longestSuggestion.guests[0].suggestion, id: `suggestion-${n}` },
+    }))
+    const context = { ...OTHER_WORKSPACE, displayName: title, terminals }
+    await open({ ...VIEWS.live, guests }, { context })
+    assert.equal(panel.findAll({ type: 'ListItem' }).length, 90)
+  })
+
+  for (const [when, workspace, context] of [
+    ['its workspace is not known', null, OTHER_WORKSPACE],
+    ['that one has no id', view.terminal.workspace, { ...OTHER_WORKSPACE, workspaceId: undefined }],
+    ['that one is none', view.terminal.workspace, null],
+    [
+      'that one is its own, renamed',
+      view.terminal.workspace,
+      { ...WORKSPACE, displayName: 'renamed' },
+    ],
+  ] satisfies [string, NonNullable<PluginView['terminal']>['workspace'], Workspace][]) {
+    test(`is not marked as another one's when ${when}`, async () => {
+      const current = { ...view, terminal: { ...view.terminal, workspace } }
+      await open(current)
+      const live = panel.tree()
+      assert.ok(!shows(/^In my-project/))
+      await focus(context)
+      assert.deepEqual(panel.tree(), live)
+
+      const { phase, link, startedAt, guests, fastLink } = VIEWS.startingSlowly
+      await panel.post('share.changed', { ...current, phase, link, startedAt, guests, fastLink })
+      assert.deepEqual(headings(), ['Fix the bug', 'Cloudflare is slow right now'])
+      assert.ok(!shows(/^In my-project/))
+      assert.deepEqual(buttons(), ['Get a link now', 'Cancel'])
+    })
+  }
+
+  test('stops on the same screen as in its own', async () => {
+    await open(VIEWS.stopping)
+    const stopping = panel.tree()
+    await focus(OTHER_WORKSPACE)
+    assert.deepEqual(panel.tree(), stopping)
   })
 })
 
