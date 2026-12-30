@@ -4,6 +4,16 @@ Live Session Share is an Orca plugin that lets other people watch one of your te
 
 Guests install nothing and cannot type in your terminal. A guest can suggest a prompt, which you read, copy, and paste yourself. For now guests see plain text without colours. The text passes through Cloudflare, or through Pinggy if you choose it. It is encrypted between your computer and each guest's browser, so they pass on text that they cannot read. [Privacy and security](#privacy-and-security) gives the limit of that.
 
+You approve guests in Orca's right sidebar:
+
+<img src="docs/images/panel.png" width="360" alt="The Live Session Share panel. It shows the link for guests, a guest who waits with Approve and Deny buttons, two approved guests, and a Stop sharing button.">
+
+A guest watches in a browser:
+
+<img src="docs/images/guest-page.png" width="720" alt="The guest page. It shows the text of the shared terminal, marked Live, read-only, above a field to suggest a prompt to the host.">
+
+The screenshots show the next version, with example data. The guest page of version 0.1.0 has no field for suggestions.
+
 ## Requirements
 
 - Orca 1.4.259 or later. Version 0.1.0 was tested on Orca 1.4.324.
