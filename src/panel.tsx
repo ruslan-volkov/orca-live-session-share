@@ -39,7 +39,14 @@ import type { GuestView, Phase, Suggestion } from './share.ts'
 export type Workspace = OrcaEvents['workspace.changed']['context']
 export type Screen = (props: { view: PluginView }) => OrcaNode
 export type ScreenName =
-  'loading' | 'unsupported' | 'install' | 'installing' | 'pick' | Exclude<Phase, 'idle'>
+  | 'loading'
+  | 'unsupported'
+  | 'install'
+  | 'installing'
+  | 'pick'
+  | 'startingElsewhere'
+  | 'liveElsewhere'
+  | Exclude<Phase, 'idle'>
 
 /**
  * The latest view the worker sent, in an answer or in a post. Orca runs the panel again each time
@@ -164,6 +171,12 @@ function Pick({ view: { lastError } }: { view: PluginView }) {
   )
 }
 
+const titled = (terminals: NonNullable<Workspace>['terminals']) =>
+  terminals.map(({ id, title }, index) => ({
+    terminalId: id,
+    title: title?.trim() || `Terminal ${index + 1}`,
+  }))
+
 function Terminals() {
   const focused = read(workspace)
   if (!focused) {
@@ -184,15 +197,11 @@ function Terminals() {
       />
     )
   }
-  const terminals = focused.terminals.map(({ id, title }, index) => ({
-    terminalId: id,
-    title: title?.trim() || `Terminal ${index + 1}`,
-  }))
   return (
     <Stack gap="xs">
       <Heading level={3}>{focused.displayName}</Heading>
       <List label="Terminals">
-        {terminals.map(({ terminalId, title }) => (
+        {titled(focused.terminals).map(({ terminalId, title }) => (
           <ListItem key={terminalId} icon="terminal">
             <Row justify="between">
               <Text truncate>{title}</Text>
@@ -211,6 +220,26 @@ function Terminals() {
   )
 }
 
+function TerminalsHere() {
+  const focused = read(workspace)
+  if (!focused || focused.terminals.length === 0) return null
+  return (
+    <Stack gap="xs">
+      <Heading level={3}>{focused.displayName}</Heading>
+      <Text muted size="xs">
+        One share runs at a time. Stop the current one to share a terminal here.
+      </Text>
+      <List label="Terminals">
+        {titled(focused.terminals).map(({ terminalId, title }) => (
+          <ListItem key={terminalId} icon="terminal">
+            <Text truncate>{title}</Text>
+          </ListItem>
+        ))}
+      </List>
+    </Stack>
+  )
+}
+
 /** A heading that breaks a long word, such as a path. A plain `Heading` lets it overflow. */
 const Title = ({ children }: WithChildren) => (
   <Heading level={2}>
@@ -222,6 +251,27 @@ function Starting({ view }: { view: PluginView }) {
   return (
     <>
       <Title>{view.terminal?.title}</Title>
+      <Opening view={view} />
+    </>
+  )
+}
+
+function StartingElsewhere({ view }: { view: PluginView }) {
+  return (
+    <>
+      <Stack gap="xs">
+        <Title>{view.terminal?.title}</Title>
+        <Text muted size="xs">{`In ${view.terminal?.workspace?.name}.`}</Text>
+      </Stack>
+      <Opening view={view} />
+      <TerminalsHere />
+    </>
+  )
+}
+
+function Opening({ view }: { view: PluginView }) {
+  return (
+    <>
       {view.fastLink.state === 'opening' ? (
         <OpeningThroughPinggy />
       ) : (
@@ -291,12 +341,7 @@ function FastLinkOffer() {
 }
 
 function Live({ view: { terminal, link, startedAt, guests, via } }: { view: PluginView }) {
-  const waiting = guests.filter(({ status }) => status === 'pending')
   const approved = guests.filter(({ status }) => status === 'approved')
-  // Oldest first, so that a new one goes below those the host is reading.
-  const suggestions = guests
-    .flatMap(({ name, suggestion }) => (suggestion ? [{ ...suggestion, from: name }] : []))
-    .toSorted((a, b) => a.sentAt - b.sentAt)
   return (
     <>
       <Stack gap="xs">
@@ -311,17 +356,55 @@ function Live({ view: { terminal, link, startedAt, guests, via } }: { view: Plug
       </Stack>
       {link && <ShareLink link={link} />}
       {via === 'pinggy' && startedAt && <PinggyLimits startedAt={startedAt} />}
-      {waiting.length > 0 && <Waiting guests={waiting} />}
-      {suggestions.length > 0 && <Suggestions suggestions={suggestions} />}
+      <GuestRequests guests={guests} />
       {approved.length > 0 && <Approved guests={approved} />}
       {guests.length === 0 && (
         <Text muted>
           No guests right now. People who open the link and ask to join appear here.
         </Text>
       )}
-      <Action icon="stop" tone="danger" onPress={() => send('share.stop')}>
-        Stop sharing
-      </Action>
+      <StopSharing />
+    </>
+  )
+}
+
+function LiveElsewhere({ view: { terminal, guests } }: { view: PluginView }) {
+  const watching = guests.filter(
+    ({ status, connections }) => status === 'approved' && connections > 0,
+  ).length
+  return (
+    <>
+      <Stack gap="xs">
+        <Title>
+          {terminal?.title} <Badge tone="success">Live</Badge>
+        </Title>
+        <Text muted size="xs">
+          {`In ${terminal?.workspace?.name}. Guests watching: ${watching}.`}
+        </Text>
+      </Stack>
+      <GuestRequests guests={guests} />
+      <StopSharing />
+      <TerminalsHere />
+    </>
+  )
+}
+
+const StopSharing = () => (
+  <Action icon="stop" tone="danger" onPress={() => send('share.stop')}>
+    Stop sharing
+  </Action>
+)
+
+function GuestRequests({ guests }: { guests: GuestView[] }) {
+  const waiting = guests.filter(({ status }) => status === 'pending')
+  // Oldest first, so that a new one goes below those the host is reading.
+  const suggestions = guests
+    .flatMap(({ name, suggestion }) => (suggestion ? [{ ...suggestion, from: name }] : []))
+    .toSorted((a, b) => a.sentAt - b.sentAt)
+  return (
+    <>
+      {waiting.length > 0 && <Waiting guests={waiting} />}
+      {suggestions.length > 0 && <Suggestions suggestions={suggestions} />}
     </>
   )
 }
@@ -458,7 +541,9 @@ const SCREENS: Record<ScreenName, Screen> = {
   installing: () => <Spinner label="Downloading cloudflared" />,
   pick: Pick,
   starting: Starting,
+  startingElsewhere: StartingElsewhere,
   live: Live,
+  liveElsewhere: LiveElsewhere,
   stopping: () => <Spinner label="Stopping the share" />,
 }
 
@@ -469,15 +554,29 @@ const IDLE_SCREENS: Record<BinaryState['state'], ScreenName> = {
   ready: 'pick',
 }
 
-function screenOf(current: PluginView | null): ScreenName {
+const ELSEWHERE_SCREENS: Record<Exclude<Phase, 'idle'>, ScreenName> = {
+  starting: 'startingElsewhere',
+  live: 'liveElsewhere',
+  stopping: 'stopping',
+}
+
+function isElsewhere({ terminal }: PluginView, focused: Workspace) {
+  const own = terminal?.workspace?.id
+  const here = focused?.workspaceId
+  return Boolean(own && here && own !== here)
+}
+
+function screenOf(current: PluginView | null, focused: Workspace): ScreenName {
   if (!current) return 'loading'
-  return current.phase === 'idle' ? IDLE_SCREENS[current.tunnel.state] : current.phase
+  const { phase, tunnel } = current
+  if (phase === 'idle') return IDLE_SCREENS[tunnel.state]
+  return isElsewhere(current, focused) ? ELSEWHERE_SCREENS[phase] : phase
 }
 
 export default function Panel() {
   const current = read(view)
   const problem = read(notice)
-  const Screen = SCREENS[screenOf(current)]
+  const Screen = SCREENS[screenOf(current, read(workspace))]
   return (
     <Stack>
       {problem && (

@@ -1,6 +1,6 @@
 import { defineCheck, hostError } from 'orca/testing'
 import type { CheckScenario } from 'orca/testing'
-import { VIEWS, WORKSPACE } from '../test-support/views.ts'
+import { OTHER_WORKSPACE, VIEWS, WORKSPACE } from '../test-support/views.ts'
 import type { Workspace } from './panel.tsx'
 import type { PluginView } from './protocol.ts'
 
@@ -29,10 +29,15 @@ export default defineCheck({
   startingSlowly: scenario(VIEWS.startingSlowly),
   startingFast: scenario(VIEWS.startingFast),
   startingAfterFastFailed: scenario(VIEWS.startingAfterFastFailed),
+  startingElsewhere: scenario(VIEWS.starting, OTHER_WORKSPACE),
+  startingSlowlyElsewhere: scenario(VIEWS.startingSlowly, OTHER_WORKSPACE),
   live: scenario(VIEWS.live),
   liveFast: scenario(VIEWS.liveFast),
   liveWithGuests: scenario(VIEWS.guests),
   liveWithSuggestions: scenario(VIEWS.suggestions),
   liveWithLongestSuggestion: scenario(VIEWS.longestSuggestion),
+  liveElsewhere: scenario(VIEWS.live, OTHER_WORKSPACE),
+  liveElsewhereWithSuggestions: scenario(VIEWS.suggestions, OTHER_WORKSPACE),
+  liveElsewhereWithoutTerminal: scenario(VIEWS.guests, { ...OTHER_WORKSPACE, terminals: [] }),
   stopping: scenario(VIEWS.stopping),
 })

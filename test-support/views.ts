@@ -156,3 +156,10 @@ export const WORKSPACE: NonNullable<Workspace> = {
     { id: 'term-3', title: 'zsh' },
   ],
 }
+
+export const OTHER_WORKSPACE: NonNullable<Workspace> = {
+  workspaceId: 'workspace-2',
+  branch: 'main',
+  displayName: 'other-project',
+  terminals: [{ id: 'term-8', title: 'npm run dev' }, { id: 'term-9' }],
+}
