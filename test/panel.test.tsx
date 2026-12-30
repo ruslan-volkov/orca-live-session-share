@@ -673,21 +673,21 @@ describe('a request', () => {
     assert.ok(button('Cancel'))
   })
 
-  test('in flight turns every control off, and a second press sends nothing', async () => {
+  test('in flight leaves every control on, and a second press sends nothing', async () => {
     const stop = pending()
     await open(VIEWS.guests, { 'share.stop': stop.answer, 'guest.approve': VIEWS.live })
-    const pressing = Promise.all([
-      panel.press(button('Stop sharing')!),
-      panel.press(button('Approve')!),
-    ])
+    const first = panel.press(button('Stop sharing')!)
     await untilDrawn()
     const states = panel.findAll({ type: 'Button' }).map(({ disabled }) => disabled)
     assert.equal(states.length, 6)
-    assert.ok(states.every(Boolean))
+    assert.ok(states.every((disabled) => !disabled))
+    // Not awaited: a press settles once every request is answered.
+    const second = panel.press(button('Approve')!)
+    await untilDrawn()
     assert.deepEqual(sent(), [['share.stop']])
 
     stop.resolve(VIEWS.idle)
-    await pressing
+    await Promise.all([first, second])
     assert.deepEqual(sent(), [['share.stop']])
     assert.equal(button('Share')!.disabled, false)
   })
