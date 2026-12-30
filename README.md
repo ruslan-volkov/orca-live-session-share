@@ -16,7 +16,7 @@ The screenshots use example data. [`CHANGELOG.md`](CHANGELOG.md) lists what chan
 
 ## Requirements
 
-- Orca 1.4.259 or later. Version 0.1.0 was tested on Orca 1.4.324.
+- Orca 1.4.259 or later. Version 0.2.0 was tested on Orca 1.4.327.
 - macOS or Linux, on an arm64 or x64 processor. Only macOS on arm64 (Apple silicon) has been tested. Windows is not supported.
 
 ## Install
