@@ -279,9 +279,6 @@ function FastLinkOffer() {
         <ListItem>
           <Text>The link stops after 60 minutes.</Text>
         </ListItem>
-        <ListItem>
-          <Text>Pinggy relays the terminal text and can read it.</Text>
-        </ListItem>
       </List>
       <Text muted size="xs">
         It uses this computer's ssh program. Nothing is installed and no account is needed.

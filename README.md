@@ -2,7 +2,7 @@
 
 Live Session Share is an Orca plugin that lets other people watch one of your terminals. You send a link, they open it in a browser, and you approve each guest before they see anything.
 
-Guests install nothing and cannot type in your terminal. A guest can suggest a prompt, which you read, copy, and paste yourself. For now guests see plain text without colours. The text passes through Cloudflare, or through Pinggy if you choose it, and both can read it.
+Guests install nothing and cannot type in your terminal. A guest can suggest a prompt, which you read, copy, and paste yourself. For now guests see plain text without colours. The text passes through Cloudflare, or through Pinggy if you choose it. It is encrypted between your computer and each guest's browser, so they pass on text that they cannot read. [Privacy and security](#privacy-and-security) gives the limit of that.
 
 ## Requirements
 
@@ -73,7 +73,6 @@ After 15 seconds, the panel offers **Get a link now**, which opens a link throug
 
 - Guests first see a Pinggy warning page, which shows your public IP address. The link contains the address too.
 - Free Pinggy links last 60 minutes.
-- Pinggy relays the terminal text and can read it.
 
 The plugin opens this link with `/usr/bin/ssh`. You need no account, and your ssh keys and configuration are not used.
 
@@ -87,7 +86,8 @@ The share keeps waiting for Cloudflare while Pinggy starts, and the first link t
 - **A suggestion is a guest's text, and only you can run it.** The plugin makes it one line, and removes control characters and characters that you could not see. So a paste cannot press Enter, and the text holds nothing hidden. The plugin cannot judge what the text does. Read all of it before you press Enter.
 - **Your approval** is the only check on who a guest is. Guests choose their own name. The panel also shows their browser and system, and their country on a Cloudflare link. None of these proves who they are.
 - **Denied and removed guests** stay refused in that browser tab, but can ask again from a new one. To make the link useless, stop the share.
-- **There is no end-to-end encryption.** The service that carries the link, Cloudflare or Pinggy, can read the text and the link's token.
+- **The service that carries the link cannot read what it passes on.** Your computer and each guest's browser agree on a key, and encrypt every message with it. That covers the terminal's text and title, the guests' names, and suggestions. Cloudflare or Pinggy still sees the link with its token, the IP addresses, and the time and size of each message. Version 0.1.0 does not have this encryption. It is in the next version.
+- **That service could still attack you.** It also delivers the guest page. If it changed the page or took the place of one side, it could read everything, and the plugin would not notice. Do not share a terminal that shows something you could not risk with Cloudflare or Pinggy.
 - **Orca's plugin log** gets start, stop, and error messages, without terminal text, guest names, suggestions, or the link's token. If a tunnel fails, it also gets the last three lines that `cloudflared` or `ssh` printed. They can show a file path or the address of a Cloudflare link, without its token. To read the log, run `orca plugin logs ruslan-volkov.live-session-share`. The plugin itself has no analytics.
 
 ## Limits

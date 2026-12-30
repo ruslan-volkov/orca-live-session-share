@@ -1,6 +1,6 @@
 # The link goes through a Cloudflare quick tunnel
 
-A share runs on the host's own computer (ADR 0002), which is usually behind a home router and cannot be reached from the internet. The plugin therefore opens a Cloudflare quick tunnel with `cloudflared` and puts the tunnel's address in the link. A quick tunnel needs no account from the host and nothing from the guest. In return, Cloudflare can read what passes through (ADR 0008), and it offers these tunnels for testing, with no uptime guarantee.
+A share runs on the host's own computer (ADR 0002), which is usually behind a home router and cannot be reached from the internet. The plugin therefore opens a Cloudflare quick tunnel with `cloudflared` and puts the tunnel's address in the link. A quick tunnel needs no account from the host and nothing from the guest. In return, everything passes through Cloudflare, which is why messages are encrypted (ADR 0017), and it offers these tunnels for testing, with no uptime guarantee.
 
 ## Considered Options
 

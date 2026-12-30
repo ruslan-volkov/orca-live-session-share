@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
 import { once } from 'node:events'
+import { syncBuiltinESMExports } from 'node:module'
 import net from 'node:net'
 import { describe, test } from 'node:test'
+import { createKeyPair } from '../src/seal.ts'
+import type { Seal } from '../src/seal.ts'
 import { createShareServer } from '../src/server.ts'
+import type { GuestConnection } from '../src/server.ts'
 import type { EndReason, Share } from '../src/share.ts'
 import { createLocalTunnel, PROOF_HEADER } from '../src/tunnel.ts'
-import type { WebSocketConnection } from '../src/ws.ts'
 import {
+  agreeWithHost,
   clientFrame,
   guestId,
   OPCODE,
@@ -20,6 +25,8 @@ import { hostView, INSTALLED, liveShare, startShare, tunnelKind } from '../test-
 import type { FakeOrca } from '../test-support/orca.ts'
 
 const APPROVED = { t: 'approved', terminal: { title: 'Fix the bug' } }
+const TAG_BYTES = 16
+const SEAL_BYTES = 12 + TAG_BYTES
 const HELLO = JSON.stringify({ t: 'hello', guest: guestId(1), name: 'Ana' })
 const PENDING_SUGGESTION = { t: 'suggestion', status: 'pending' }
 const suggest = (text: string) => JSON.stringify({ t: 'suggest', text })
@@ -80,8 +87,7 @@ describe('token', () => {
       const { link } = await liveShare(t)
       const url = withToken(link, change(new URL(link).searchParams.get('k')!))
       assert.equal((await fetch(url)).status, 404)
-      url.pathname = '/ws'
-      assert.equal(await upgradeStatus(url), 404)
+      assert.equal(await upgradeStatus(socketUrl(url)), 404)
       const socket = new WebSocket(socketUrl(url))
       const { code } = await new Promise<CloseEvent>((resolve) =>
         socket.addEventListener('close', resolve),
@@ -92,10 +98,11 @@ describe('token', () => {
 
   test('a valid token opens only the page and the socket', async (t) => {
     const { link } = await liveShare(t)
-    const at = (pathname: string) => Object.assign(new URL(link), { pathname })
-    assert.equal(await upgradeStatus(at('/ws')), 101)
-    assert.equal(await upgradeStatus(at('/')), 404)
-    assert.equal(await upgradeStatus(at('/ws'), { 'Sec-WebSocket-Version': '8' }), 404)
+    const at = (pathname: string, url = link) => Object.assign(new URL(url), { pathname })
+    const socket = socketUrl(link)
+    assert.equal(await upgradeStatus(socket), 101)
+    assert.equal(await upgradeStatus(at('/', socket)), 404)
+    assert.equal(await upgradeStatus(socket, { 'Sec-WebSocket-Version': '8' }), 404)
     assert.equal((await fetch(at('/ws'))).status, 404)
     assert.equal((await fetch(at('/src/worker.ts'))).status, 404)
     assert.equal((await fetch(link, { method: 'POST', body: 'x' })).status, 404)
@@ -112,10 +119,103 @@ describe('token', () => {
   })
 })
 
+describe('encryption', () => {
+  /** AES-GCM encrypts byte by byte, so this changes one letter of `TEXT` and leaves it valid JSON. */
+  const changeLetter = (sealed: Buffer) => {
+    sealed[sealed.length - TAG_BYTES - 5] ^= 1
+    return sealed
+  }
+
+  const key = createKeyPair().publicKey
+  for (const [title, given] of [
+    ['no key', null],
+    ['an empty key', Buffer.alloc(0)],
+    ['a key that is cut short', key.subarray(0, 64)],
+    ['a key that is no point of the curve', Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 1)])],
+    ['the point at infinity', Buffer.from([0])],
+  ] satisfies [string, Buffer | null][]) {
+    test(`${title} gives 404 and leaves the share running`, async (t) => {
+      const { link } = await liveShare(t)
+      const url = new URL(socketUrl(link))
+      if (given) url.searchParams.set('g', given.toString('base64url'))
+      else url.searchParams.delete('g')
+      assert.equal(await upgradeStatus(url), 404)
+      assert.equal(await upgradeStatus(socketUrl(link)), 101)
+    })
+  }
+
+  const TEXT = suggest('run the tests')
+  for (const [title, change] of [
+    ['sealed with the key of another connection', (_, other) => other.seal(TEXT)],
+    ['with one letter changed', ({ seal }) => changeLetter(seal(TEXT))],
+    ['cut short', ({ seal }) => seal(TEXT).subarray(0, -1)],
+    ['of 4 bytes', ({ seal }) => seal(TEXT).subarray(0, 4)],
+    ['of no bytes', () => Buffer.alloc(0)],
+    ['in the clear', () => Buffer.from(TEXT)],
+  ] satisfies [string, (own: Seal, other: Seal) => Buffer][]) {
+    test(`a message ${title} ends its connection only`, async (t) => {
+      const { link, orca } = await liveShare(t)
+      const guest = await joinApproved(orca, link, guestId(1))
+      const other = await joinApproved(orca, link, guestId(2))
+      guest.sendBytes(change(guest.seal, other.seal))
+      assert.equal((await guest.closed()).code, 1008)
+      assert.deepEqual(guest.unread, [])
+
+      other.send(TEXT)
+      assert.deepEqual(await other.next(), PENDING_SUGGESTION)
+    })
+  }
+
+  test('two connections of one guest cannot read each other', async (t) => {
+    const { link } = await liveShare(t)
+    const [one, two] = [await openRawGuest(link), await openRawGuest(link)]
+    for (const guest of [one, two]) {
+      guest.write(clientFrame(OPCODE.binary, guest.seal.seal(HELLO)))
+      const { payload } = await guest.next()
+      const readers = [one, two].filter(({ seal }) => seal.open(payload) !== null)
+      assert.deepEqual(readers, [guest])
+      guest.socket.destroy()
+    }
+  })
+
+  test('no key that opens a message reaches the plugin log', async (t) => {
+    const pairs = t.mock.method(crypto, 'createECDH')
+    const derivations = t.mock.method(crypto, 'hkdfSync')
+    syncBuiltinESMExports()
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+    })
+    const clipboard = { copy: () => Promise.reject(new Error('pbcopy ended with 1')) }
+    const { link, orca } = await liveShare(t, { clipboard })
+    const guest = await joinApproved(orca, link, guestId(1))
+    guest.sendBytes(Buffer.from('in the clear'))
+    await guest.closed()
+    await assert.rejects(orca.request('share.copyLink'))
+    await orca.request('share.stop')
+
+    assert.equal(derivations.mock.callCount(), 2, 'by the host and by the guest')
+    const secrets = [
+      pairs.mock.calls[0].result!.getPrivateKey(),
+      ...derivations.mock.calls.flatMap(({ arguments: [, shared], result }) => [
+        Buffer.from(shared as Buffer),
+        Buffer.from(result!),
+      ]),
+    ]
+    const log = orca.logs.join('\n')
+    assert.ok(log.length > 0)
+    for (const secret of secrets) {
+      for (const encoding of ['hex', 'base64', 'base64url'] as const) {
+        assert.ok(!log.includes(secret.toString(encoding)))
+      }
+    }
+  })
+})
+
 describe('responses', () => {
   test('prove which share they come from on the probe path only', async (t) => {
     // No guest comes, so the server needs nothing else of its share.
-    const share = { connected() {}, disconnected() {} } as unknown as Share<WebSocketConnection>
+    const share = { connected() {}, disconnected() {} } as unknown as Share<GuestConnection>
     const servers = [0, 1].map(() => createShareServer({ share, page: 'the page' }))
     const [mine, other] = await Promise.all(servers.map((server) => server.listen()))
     t.after(() => Promise.all(servers.map((server) => server.close())))
@@ -232,7 +332,8 @@ describe('approval', () => {
   test('the host sees where a guest comes from', async (t) => {
     const tunnels = { local: tunnelKind(createLocalTunnel, 'cf-ipcountry') }
     const { link, orca } = await liveShare(t, { tunnels })
-    const url = new URL(socketUrl(link))
+    const { seal, ...agreed } = await agreeWithHost(link)
+    const url = new URL(agreed.url)
     const socket = net.connect(Number(url.port), url.hostname)
     await once(socket, 'connect')
     socket.write(
@@ -241,7 +342,7 @@ describe('approval', () => {
         'User-Agent: Phone\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
     )
     await once(socket, 'data')
-    socket.write(clientFrame(OPCODE.text, HELLO))
+    socket.write(clientFrame(OPCODE.binary, seal.seal(HELLO)))
     const { guests } = await hostView(orca, (view) => view.guests.length === 1)
     assert.equal(guests[0].country, 'FR')
     assert.equal(guests[0].userAgent, 'Phone')
@@ -377,7 +478,9 @@ describe('limits', () => {
 
   test('4 KiB per message', async (t) => {
     const { link } = await liveShare(t)
-    const padded = (id: string, size: number) => {
+    /** A hello that has `sealedSize` bytes once it is sealed. */
+    const padded = (id: string, sealedSize: number) => {
+      const size = sealedSize - SEAL_BYTES
       const text = JSON.stringify({ t: 'hello', guest: id, name: 'Ana', pad: '' })
       return text.replace('"pad":""', `"pad":"${'x'.repeat(size - text.length)}"`)
     }
@@ -450,8 +553,8 @@ describe('ping', () => {
   test('goes out every 25 s to a guest who answers', async (t) => {
     const { link, timers } = await liveShare(t)
     const guest = await openRawGuest(link)
-    guest.write(clientFrame(OPCODE.text, HELLO))
-    assert.equal((await guest.next()).opcode, OPCODE.text)
+    guest.write(clientFrame(OPCODE.binary, guest.seal.seal(HELLO)))
+    assert.equal((await guest.next()).opcode, OPCODE.binary)
     for (let i = 0; i < 3; i++) {
       await timers.advance(24_999)
       await roundTrip(guest)
@@ -466,7 +569,7 @@ describe('ping', () => {
   test('drops a guest who did not answer the last one', async (t) => {
     const { link, orca, timers } = await liveShare(t)
     const guest = await openRawGuest(link)
-    guest.write(clientFrame(OPCODE.text, HELLO))
+    guest.write(clientFrame(OPCODE.binary, guest.seal.seal(HELLO)))
     await guest.next()
     await timers.advance(25_000)
     assert.equal((await guest.next()).opcode, OPCODE.ping)
