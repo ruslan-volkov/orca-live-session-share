@@ -22,7 +22,6 @@ import {
   Text,
 } from 'orca'
 import type {
-  ButtonProps,
   OrcaEvents,
   OrcaNode,
   PanelContext,
@@ -62,7 +61,11 @@ function receive(next: PluginView) {
   set(view, next)
 }
 
-/** Sends one request at a time. Resolves with whether the worker accepted it. */
+/**
+ * Sends one request at a time, and drops a press that comes while one is in flight. The buttons stay
+ * on meanwhile: most answers come within milliseconds, so turning them off makes the panel flash.
+ * Resolves with whether the worker accepted the request.
+ */
 async function send<K extends keyof PluginRequests>(name: K, ...args: PluginRequestArgs<K>) {
   if (read(busy)) return false
   set(busy, name)
@@ -92,14 +95,11 @@ export function setup({ subscriptions }: PanelContext) {
   void send('share.view')
 }
 
-/** A button that sends a request, so it is off while one is in flight. */
-const Action = (props: ButtonProps) => <Button {...props} disabled={read(busy) !== null} />
-
 function Loading() {
   return read(notice) ? (
-    <Action icon="refresh" onPress={() => send('share.view')}>
+    <Button icon="refresh" onPress={() => send('share.view')}>
       Try again
-    </Action>
+    </Button>
   ) : (
     <Spinner label="Loading" />
   )
@@ -139,9 +139,9 @@ function Install({ view: { tunnel, installError } }: { view: PluginView }) {
           <Text>{installError}</Text>
         </Callout>
       )}
-      <Action icon="download" variant="solid" tone="accent" onPress={() => send('tunnel.install')}>
+      <Button icon="download" variant="solid" tone="accent" onPress={() => send('tunnel.install')}>
         Install cloudflared
-      </Action>
+      </Button>
     </>
   )
 }
@@ -198,13 +198,13 @@ function Terminals() {
           <ListItem key={terminalId} icon="terminal">
             <Row justify="between">
               <Text truncate>{title}</Text>
-              <Action
+              <Button
                 size="xs"
                 tooltip={title}
                 onPress={() => send('share.start', { terminalId, title })}
               >
                 Share
-              </Action>
+              </Button>
             </Row>
           </ListItem>
         ))}
@@ -263,7 +263,7 @@ function Starting({ view }: { view: PluginView }) {
       ) : (
         <OpeningThroughCloudflare view={view} />
       )}
-      <Action onPress={() => send('share.stop')}>Cancel</Action>
+      <Button onPress={() => send('share.stop')}>Cancel</Button>
       {elsewhere && <TerminalsHere />}
     </>
   )
@@ -320,9 +320,9 @@ function FastLinkOffer() {
       <Text muted size="xs">
         It uses this computer's ssh program. Nothing is installed and no account is needed.
       </Text>
-      <Action variant="solid" tone="accent" onPress={() => send('share.useFastLink')}>
+      <Button variant="solid" tone="accent" onPress={() => send('share.useFastLink')}>
         Get a link now
-      </Action>
+      </Button>
     </Stack>
   )
 }
@@ -359,9 +359,9 @@ function Live({ view }: { view: PluginView }) {
           No guests right now. People who open the link and ask to join appear here.
         </Text>
       )}
-      <Action icon="stop" tone="danger" onPress={() => send('share.stop')}>
+      <Button icon="stop" tone="danger" onPress={() => send('share.stop')}>
         Stop sharing
-      </Action>
+      </Button>
       {elsewhere && <TerminalsHere />}
     </>
   )
@@ -383,14 +383,14 @@ function ShareLink({ link }: { link: string }) {
   return (
     <Stack gap="sm">
       <Input label="Link for guests" value={link} />
-      <Action
+      <Button
         icon={isCopied ? 'check' : 'copy'}
         variant="solid"
         tone="accent"
         onPress={() => copy(link)}
       >
         {isCopied ? 'Copied' : 'Copy link'}
-      </Action>
+      </Button>
     </Stack>
   )
 }
@@ -413,16 +413,16 @@ function Waiting({ guests }: { guests: GuestView[] }) {
               Asked <RelativeTime at={guest.requestedAt} />
             </Text>
             <Row gap="xs">
-              <Action
+              <Button
                 size="xs"
                 tone="success"
                 onPress={() => send('guest.approve', { id: guest.id })}
               >
                 Approve
-              </Action>
-              <Action size="xs" onPress={() => send('guest.deny', { id: guest.id })}>
+              </Button>
+              <Button size="xs" onPress={() => send('guest.deny', { id: guest.id })}>
                 Deny
-              </Action>
+              </Button>
             </Row>
           </ListItem>
         ))}
@@ -452,12 +452,12 @@ function Suggestions({ suggestions }: { suggestions: (Suggestion & { from: strin
               Sent <RelativeTime at={sentAt} />
             </Text>
             <Row gap="xs">
-              <Action size="xs" icon="copy" onPress={() => send('suggestion.copy', { id })}>
+              <Button size="xs" icon="copy" onPress={() => send('suggestion.copy', { id })}>
                 Copy
-              </Action>
-              <Action size="xs" onPress={() => send('suggestion.dismiss', { id })}>
+              </Button>
+              <Button size="xs" onPress={() => send('suggestion.dismiss', { id })}>
                 Dismiss
-              </Action>
+              </Button>
             </Row>
           </ListItem>
         ))}
@@ -481,9 +481,9 @@ function Approved({ guests }: { guests: GuestView[] }) {
               <Text muted size="xs">
                 {describeClient(guest)}
               </Text>
-              <Action size="xs" onPress={() => send('guest.kick', { id: guest.id })}>
+              <Button size="xs" onPress={() => send('guest.kick', { id: guest.id })}>
                 Remove
-              </Action>
+              </Button>
             </Row>
           </ListItem>
         ))}
