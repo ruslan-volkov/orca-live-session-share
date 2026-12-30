@@ -449,6 +449,29 @@ describe('the link', () => {
   })
 })
 
+test('a double click on Approve shows the terminal only to the guest who was pressed', async (t) => {
+  let time = Date.now()
+  const { orca, link } = await liveShare(t, { now: () => time })
+  const ana = await openGuest(link, { id: guestId(1), name: 'Ana' })
+  assert.deepEqual(await ana.next(), { t: 'pending' })
+  const bo = await openGuest(link, { id: guestId(2), name: 'Bo' })
+  assert.deepEqual(await bo.next(), { t: 'pending' })
+  time += READING_TIME_MS
+
+  await orca.request('guest.approve', { id: guestId(1) })
+  time += 200
+  const { guests } = await orca.request('guest.approve', { id: guestId(2) })
+  assert.deepEqual(
+    guests.map(({ name, status }) => [name, status]),
+    [
+      ['Ana', 'approved'],
+      ['Bo', 'pending'],
+    ],
+  )
+  assert.equal((await ana.next()).t, 'approved')
+  assert.deepEqual(bo.unread, [])
+})
+
 describe('a suggestion', () => {
   const told = (status: string) => ({ t: 'suggestion', status })
   const suggest = (text: string) => JSON.stringify({ t: 'suggest', text })
@@ -460,6 +483,7 @@ describe('a suggestion', () => {
   async function watch(orca: FakeOrca, link: string, n = 1, name = 'Ana') {
     const guest = await openGuest(link, { id: guestId(n), name })
     await guest.next()
+    readForMs += READING_TIME_MS
     await orca.request('guest.approve', { id: guestId(n) })
     assert.equal((await guest.next()).t, 'approved')
     assert.equal((await guest.next()).t, 'screen')
@@ -765,6 +789,7 @@ describe('a suggestion', () => {
       await orca.request('suggestion.copy', { id: fromAna.id })
       await shows('Sharing: 2 guests, 1 waiting, 1 suggestion')
       await orca.request('guest.kick', { id: guestId(2) })
+      readForMs += READING_TIME_MS
       await orca.request('guest.deny', { id: guestId(3) })
       assert.equal((await shows('Sharing: 1 guest')).tone, 'success')
     })

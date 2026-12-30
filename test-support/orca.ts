@@ -12,6 +12,7 @@ import type {
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { BinaryState } from '../src/cloudflared-binary.ts'
 import type { PluginView, StartInput, TunnelName } from '../src/protocol.ts'
+import { READING_TIME_MS } from '../src/share.ts'
 import type { Terminal } from '../src/share.ts'
 import { createPlugin } from '../src/worker.ts'
 import type { TunnelKind } from '../src/worker.ts'
@@ -41,7 +42,12 @@ type Controls = {
   copied: string[]
   statusBar: HostParams<'statusBar.update'>[]
   logs: string[]
-  /** What a panel's `plugin.request` does. */
+  /** How long the host has read the list, over all presses. The plugin's clock is ahead by it. */
+  readForMs: number
+  /**
+   * What a panel's `plugin.request` does. The host reads the list for long enough before each press
+   * in it. A test of a hurried press gives the plugin its own clock.
+   */
   request: <K extends keyof PluginRequests>(
     name: K,
     ...args: PluginRequestArgs<K>
@@ -102,8 +108,13 @@ export function fakeOrca(): FakeOrca {
     copied: [],
     statusBar: [],
     logs: [],
-    request: (name, ...[input]) =>
-      handlers.get(name)!(input as never, {} as never) as Promise<PluginRequestOutput<typeof name>>,
+    readForMs: 0,
+    request: (name, ...[input]) => {
+      if (/^(guest|suggestion)\./.test(name)) orca.readForMs += READING_TIME_MS
+      return handlers.get(name)!(input as never, {} as never) as Promise<
+        PluginRequestOutput<typeof name>
+      >
+    },
     command: (id) => commands.get(id)!(),
     panels: {
       handle: (name: string, handler: (input: never, context: never) => unknown) => {
@@ -178,6 +189,7 @@ export function loadPlugin(
     ssh: { path: '/nonexistent/ssh', knownHosts: '/nonexistent/known-hosts' },
     // A test names only the kinds that it starts, and `createPlugin` wants all of them.
     tunnels: tunnels as CreateOptions['tunnels'],
+    now: () => Date.now() + orca.readForMs,
     ...options,
   })
 }

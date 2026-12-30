@@ -84,7 +84,7 @@ const MAX_GUESTS = 20
 const MAX_CONNECTIONS_PER_GUEST = 4
 const MAX_NAME_LENGTH = 32
 const MAX_SUGGESTION_LENGTH = 500
-/** How long the panel's list must stand still before the host can copy from it. */
+/** How long the panel's list must stand still before a press in it counts. */
 export const READING_TIME_MS = 1_000
 const DEFAULT_NAME = 'Guest'
 
@@ -275,9 +275,12 @@ export class Share<C extends Connection = Connection> {
 
   /**
    * Applies the host's decision. A decision the guest's status does not allow changes nothing, so
-   * a repeated click, or one that crosses with the guest leaving, is harmless.
+   * a repeated click, or one that crosses with the guest leaving, is harmless. Approve and deny
+   * also change nothing when the list has just moved. Kick always acts, or a guest could keep
+   * watching by moving the list.
    */
   decide(id: string, decision: 'approve' | 'deny' | 'kick') {
+    if (decision !== 'kick' && this.#listJustMoved) return
     const guest = this.#guests.get(id)
     if (!guest || !this.#advance(guest, decision)) return
     if (decision === 'approve') guest.approvedAt = this.#now()
@@ -287,15 +290,13 @@ export class Share<C extends Connection = Connection> {
 
   /**
    * The text that the host read under this id, for the clipboard. Throws `conflict` when no
-   * suggestion has the id, and for a second after a row of the panel's list came or went. A guest
-   * can make that happen at any moment, with a suggestion in place of one that was copied or with
-   * a request to join. The rows under the host's pointer then move, and without the wait the second
-   * press of a double click would copy a text that the host did not choose.
+   * suggestion has the id, and when the list has just moved, because the host would otherwise paste
+   * what the clipboard held before.
    */
   textToCopy(id: string) {
     const suggestion = this.#suggesterOf(id)?.suggestion
     if (!suggestion) throw conflict('That suggestion is gone. Nothing was copied.')
-    if (this.#now() - this.#rowsMovedAt < READING_TIME_MS) {
+    if (this.#listJustMoved) {
       throw conflict('The list has just changed. Check the suggestion, then press Copy again.')
     }
     return suggestion.text
@@ -309,13 +310,24 @@ export class Share<C extends Connection = Connection> {
     this.#changed()
   }
 
+  /** Changes nothing when the list has just moved. */
   dismiss(id: string) {
+    if (this.#listJustMoved) return
     const guest = this.#suggesterOf(id)
     if (!guest?.suggestion) return
     const { status } = guest.suggestion
     guest.suggestion = null
     if (status === 'pending') this.#tellSuggestion(guest, 'dismissed')
     this.#changed()
+  }
+
+  /**
+   * Whether a row of the panel's list came or went in the last second. The host's own press can do
+   * that, and so can a guest at any moment. Another row is then under the host's pointer, and the
+   * second press of a double click would act on a guest or a suggestion that the host did not choose.
+   */
+  get #listJustMoved() {
+    return this.#now() - this.#rowsMovedAt < READING_TIME_MS
   }
 
   #join(conn: C, connection: { client: Client; guest: Guest | null }, { id, name }: Hello) {
