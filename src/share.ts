@@ -6,7 +6,12 @@ export type GuestStatus = 'unknown' | 'pending' | 'approved' | 'denied' | 'kicke
 export type GuestEvent = 'hello' | 'approve' | 'deny' | 'kick' | 'leave'
 export type EndReason = 'stopped' | 'kicked' | 'denied' | 'terminal-closed' | 'full' | 'error'
 export type ShareError = { code: string; message: string }
-export type Terminal = { id: string; title: string }
+export type Terminal = {
+  id: string
+  title: string
+  /** The one that listed the terminal at the start, or null when that is not known. */
+  workspace: { id: string; name: string } | null
+}
 
 /** What a guest's screen shows. A streaming source adds its own members to this union. */
 export type Frame = { t: 'screen'; lines: string[] }

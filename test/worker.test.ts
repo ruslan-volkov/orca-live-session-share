@@ -7,6 +7,7 @@ import type { Edge } from '../src/edge.ts'
 import type { Ssh } from '../src/pinggy-tunnel.ts'
 import type { FastLink, PluginView, StartInput, SuggestionInput } from '../src/protocol.ts'
 import { READING_TIME_MS } from '../src/share.ts'
+import type { Terminal } from '../src/share.ts'
 import { TunnelError } from '../src/tunnel.ts'
 import type { Tunnel } from '../src/tunnel.ts'
 import activate, { deactivate } from '../src/worker.ts'
@@ -40,6 +41,17 @@ import { manualTimers } from '../test-support/timers.ts'
 import type { ManualTimers } from '../test-support/timers.ts'
 
 const START: StartInput = { terminalId: 'term-1', title: 'Fix the bug', tunnel: 'local' }
+const TERMINAL: Terminal = {
+  id: 'term-1',
+  title: 'Fix the bug',
+  workspace: { id: 'workspace-1', name: 'my-project' },
+}
+const OTHER_WORKSPACE = {
+  workspaceId: 'workspace-2',
+  branch: 'main',
+  displayName: 'other-project',
+  terminals: [{ id: 'term-9' }],
+}
 
 type FakeTunnel = PromiseWithResolvers<{ publicUrl: string }> & {
   /** The port, once the tunnel is started. */
@@ -131,9 +143,15 @@ describe('start', () => {
   test('publishes the terminal and the link', async (t) => {
     const { view } = await liveShare(t)
     assert.equal(view.phase, 'live')
-    assert.deepEqual(view.terminal, { id: 'term-1', title: 'Fix the bug' })
+    assert.deepEqual(view.terminal, TERMINAL)
     assert.ok(Math.abs(Date.now() - view.startedAt) < 5_000)
     assert.ok(Math.abs(view.startedAt - view.requestedAt) < 5_000)
+  })
+
+  test('keeps the terminal in its workspace while the host works in another one', async (t) => {
+    const { orca } = await liveShare(t)
+    orca.context = OTHER_WORKSPACE
+    assert.deepEqual((await orca.request('share.view')).terminal, TERMINAL)
   })
 
   test('refuses a second share and keeps the first', async (t) => {
@@ -189,7 +207,7 @@ describe('start', () => {
     const view = await orca.request('share.start', START)
     assert.equal(view.phase, 'starting')
     assert.equal(view.link, null)
-    assert.deepEqual(view.terminal, { id: 'term-1', title: 'Fix the bug' })
+    assert.deepEqual(view.terminal, TERMINAL)
     await assert.rejects(orca.request('share.start', START), { code: 'conflict' })
 
     tunnel.resolve({ publicUrl: 'http://public.example' })
@@ -359,18 +377,14 @@ describe('a share that breaks', () => {
     })
 
     for (const [where, context] of [
+      ['another workspace', OTHER_WORKSPACE],
       [
-        'another workspace',
-        {
-          workspaceId: 'workspace-2',
-          branch: 'main',
-          displayName: 'other-project',
-          terminals: [{ id: 'term-9' }],
-        },
+        'a workspace without an id',
+        { branch: 'main', displayName: 'my-project', terminals: [{ id: 'term-1' }] },
       ],
       ['no workspace', null],
     ] satisfies [string, FakeOrca['context']][]) {
-      test(`does not watch a terminal while ${where} is focused`, async (t) => {
+      test(`does not watch a terminal that starts while ${where} is focused`, async (t) => {
         const orca = fakeOrca()
         orca.context = context
         const timers = manualTimers()
@@ -380,7 +394,12 @@ describe('a share that breaks', () => {
           await timers.advance(1_000)
           await stopped
         })
-        assert.equal((await startShare(orca, START)).phase, 'live')
+        const { phase, terminal } = await startShare(orca, START)
+        assert.equal(phase, 'live')
+        assert.deepEqual(terminal, { ...TERMINAL, workspace: null })
+        await hostView(orca, () => orca.statusBar.at(-1)?.text === 'Sharing: 0 guests')
+        assert.equal(orca.statusBar.at(-1)!.tooltip, 'Sharing "Fix the bug".')
+        orca.context = { ...OTHER_WORKSPACE, terminals: [] }
         await timers.advance(10_000)
         assert.equal((await orca.request('share.view')).phase, 'live')
       })
@@ -725,11 +744,11 @@ describe('a suggestion', () => {
         id: 'share',
         text: 'Sharing: 2 guests, 1 suggestion',
         tone: 'warning',
-        tooltip: 'Sharing "Fix the bug". 1 suggestion waiting to be read.',
+        tooltip: 'Sharing "Fix the bug" in my-project. 1 suggestion waiting to be read.',
       })
       assert.equal(
         await orca.command('share.status'),
-        `Sharing: 2 guests, 1 suggestion. Sharing "Fix the bug". 1 suggestion waiting to be read. ${link}`,
+        `Sharing: 2 guests, 1 suggestion. Sharing "Fix the bug" in my-project. 1 suggestion waiting to be read. ${link}`,
       )
 
       await sendAndRead(orca, bo, 'run the linter', 2)
@@ -738,7 +757,7 @@ describe('a suggestion', () => {
       assert.equal(both.tone, 'warning')
       assert.equal(
         both.tooltip,
-        'Sharing "Fix the bug". 1 guest waiting for approval. 2 suggestions waiting to be read.',
+        'Sharing "Fix the bug" in my-project. 1 guest waiting for approval. 2 suggestions waiting to be read.',
       )
 
       // Cy's request moved the list, so the host looks again before the copy.
@@ -888,7 +907,7 @@ describe('the host is told', () => {
     await shows('Sharing: 1 guest')
     assert.equal(
       await orca.command('share.status'),
-      `Sharing: 1 guest. Sharing "Fix the bug". ${link}`,
+      `Sharing: 1 guest. Sharing "Fix the bug" in my-project. ${link}`,
     )
     await orca.request('share.stop')
     const token = new URL(link).searchParams.get('k')!
@@ -897,15 +916,40 @@ describe('the host is told', () => {
     assert.equal(await orca.command('share.status'), 'Not sharing. No terminal is shared.')
   })
 
-  test('that a link can take minutes, also when the terminal has the longest title', async () => {
+  test('that a link can take minutes', async () => {
     const orca = fakeOrca()
     loadPlugin(orca, { createTunnel: () => fakeTunnel().api })
-    await orca.request('share.start', { ...START, title: 'x'.repeat(500) })
+    await orca.request('share.start', START)
     await hostView(orca, () => orca.statusBar.at(-1)?.text === 'Starting share')
-    const { tooltip } = orca.statusBar.at(-1) as { tooltip: string }
-    assert.match(tooltip, /public link.*a few seconds, sometimes a few minutes\.$/)
-    assert.ok(tooltip.length <= 256)
+    assert.equal(
+      orca.statusBar.at(-1)!.tooltip,
+      'Opening the public link to "Fix the bug" in my-project. This takes a few seconds, sometimes a few minutes.',
+    )
     await orca.request('share.stop')
+  })
+
+  test('the whole status, also when the terminal and its workspace have the longest names', async (t) => {
+    const orca = fakeOrca()
+    orca.context = { ...orca.context!, displayName: 'y'.repeat(512) }
+    const plugin = loadPlugin(orca, { timers: manualTimers() })
+    t.after(() => plugin.stop('stopped'))
+    const { link } = await startShare(orca, { ...START, title: 'x'.repeat(500) })
+    const starting = orca.statusBar.find(({ text }) => text === 'Starting share')!.tooltip!
+    assert.match(starting, /^Opening .* sometimes a few minutes\.$/)
+    assert.ok(starting.length <= 256)
+
+    for (let n = 1; n <= 20; n++) {
+      const guest = await openGuest(link!, { id: guestId(n) })
+      await guest.next()
+      if (n > 10) continue
+      await orca.request('guest.approve', { id: guestId(n) })
+      guest.send(JSON.stringify({ t: 'suggest', text: 'run the tests' }))
+    }
+    const full = 'Sharing: 10 guests, 10 waiting, 10 suggestions'
+    await hostView(orca, () => orca.statusBar.at(-1)?.text === full)
+    const live = orca.statusBar.at(-1)!.tooltip!
+    assert.match(live, / 10 guests waiting for approval\. 10 suggestions waiting to be read\.$/)
+    assert.ok(live.length <= 256)
   })
 
   test('the status bar is corrected at activation, in case the last worker died sharing', async () => {
@@ -1088,7 +1132,7 @@ describe('the public link', () => {
     assert.equal((await orca.request('share.view')).tunnel.state, 'unsupported')
   })
 
-  test('shows a guest the terminal, and its token reaches no log', async (t) => {
+  test('shows a guest the terminal, and no log gets its token or the workspace', async (t) => {
     const { orca, cloudflared } = await setUp(t)
     await install(orca)
     const view = await startShare(orca, PUBLIC_START)
@@ -1108,6 +1152,8 @@ describe('the public link', () => {
     assert.equal(cloudflared.isRunning(), false)
     assert.ok(orca.logs.length > 0)
     assert.ok(!orca.logs.join('\n').includes(searchParams.get('k')!))
+    assert.equal(view.terminal!.workspace!.name, 'my-project')
+    assert.ok(!orca.logs.join('\n').includes('my-project'))
   })
 
   test('is not shown when it leads to another server', async (t) => {

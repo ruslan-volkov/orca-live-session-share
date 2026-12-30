@@ -81,7 +81,11 @@ const missing = {
 const starting = {
   ...idle,
   phase: 'starting',
-  terminal: { id: 'term-1', title: 'Fix the bug' },
+  terminal: {
+    id: 'term-1',
+    title: 'Fix the bug',
+    workspace: { id: 'workspace-1', name: 'my-project' },
+  },
   requestedAt: now - 5 * MINUTE,
 } satisfies PluginView
 const live = {
