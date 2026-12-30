@@ -20,6 +20,10 @@ The new version asks for the same access as 0.1.0.
 - An approved guest can suggest a prompt. You read it in the panel, then copy or dismiss it. The plugin never types in your terminal.
 - When you open another workspace during a share, the panel names the workspace that the share belongs to.
 
+### Fixed
+
+- The panel no longer flashes when you press a button. Every button turned off until the plugin answered, and now they stay on.
+
 ## 0.1.0
 
 The first version. You share one terminal through a link, and approve each guest before they see anything.
