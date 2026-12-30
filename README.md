@@ -12,7 +12,7 @@ A guest watches in a browser:
 
 <img src="docs/images/guest-page.png" width="720" alt="The guest page. It shows the text of the shared terminal, marked Live, read-only, above a field to suggest a prompt to the host.">
 
-The screenshots show the next version, with example data. The guest page of version 0.1.0 has no field for suggestions.
+The screenshots use example data. [`CHANGELOG.md`](CHANGELOG.md) lists what changed in each version.
 
 ## Requirements
 
@@ -48,13 +48,13 @@ To remove the plugin, run `orca plugin uninstall ruslan-volkov.live-session-shar
 
 While you share, Orca's status bar shows how many guests are watching.
 
-The share goes on when you open another workspace. The panel stays the same there, and also names the workspace that the share belongs to. Version 0.1.0 does not name it.
+The share goes on when you open another workspace. The panel stays the same there, and also names the workspace that the share belongs to.
 
 The panel also lists the terminals of the workspace that is open. To share one of them, stop the current share first.
 
 ## Use a guest's suggestion
 
-An approved guest can suggest a prompt. Version 0.1.0 does not have suggestions. They are in the next version.
+An approved guest can suggest a prompt.
 
 1. A notification and the status bar tell you that a suggestion waits. Open the panel and read the suggestion under **Suggested prompts**.
 2. To use it, press **Copy**, click in the terminal, and paste. Nothing runs until you press Enter.
@@ -100,7 +100,7 @@ The share keeps waiting for Cloudflare while Pinggy starts, and the first link t
 - **A suggestion is a guest's text, and only you can run it.** The plugin makes it one line, and removes control characters and characters that you could not see. So a paste cannot press Enter, and the text holds nothing hidden. The plugin cannot judge what the text does. Read all of it before you press Enter.
 - **Your approval** is the only check on who a guest is. Guests choose their own name. The panel also shows their browser and system, and their country on a Cloudflare link. None of these proves who they are.
 - **Denied and removed guests** stay refused in that browser tab, but can ask again from a new one. To make the link useless, stop the share.
-- **The service that carries the link cannot read what it passes on.** Your computer and each guest's browser agree on a key, and encrypt every message with it. That covers the terminal's text and title, the guests' names, and suggestions. Cloudflare or Pinggy still sees the link with its token, the IP addresses, and the time and size of each message. Version 0.1.0 does not have this encryption. It is in the next version.
+- **The service that carries the link cannot read what it passes on.** Your computer and each guest's browser agree on a key, and encrypt every message with it. That covers the terminal's text and title, the guests' names, and suggestions. Cloudflare or Pinggy still sees the link with its token, the IP addresses, and the time and size of each message.
 - **That service could still attack you.** It also delivers the guest page. If it changed the page or took the place of one side, it could read everything, and the plugin would not notice. Do not share a terminal that shows something you could not risk with Cloudflare or Pinggy.
 - **Orca's plugin log** gets start, stop, and error messages, without terminal text, guest names, suggestions, or the link's token. If a tunnel fails, it also gets the last three lines that `cloudflared` or `ssh` printed. They can show a file path or the address of a Cloudflare link, without its token. To read the log, run `orca plugin logs ruslan-volkov.live-session-share`. The plugin itself has no analytics.
 
