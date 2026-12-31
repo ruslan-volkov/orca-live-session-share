@@ -3,10 +3,21 @@
   "execution": "trusted-worker",
   "id": "live-session-share",
   "name": "Live Session Share",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Share one terminal, read-only, with people who join from their browser through a link. You approve each guest.",
   "repository": "https://github.com/ruslan-volkov/orca-live-session-share",
   "license": "MIT",
+  "cover": {
+    "path": "docs/images/cover.png",
+    "alt": "The host's panel in Orca, with a guest to approve, beside the read-only terminal that a guest sees in a browser"
+  },
+  "screenshots": [
+    {
+      "path": "docs/images/guest-page.png",
+      "alt": "The guest page with the text of the shared terminal, marked Live, read-only, above a field to suggest a prompt",
+      "caption": "What a guest sees in the browser"
+    }
+  ],
   "engines": { "orca": ">=1.4.259" },
   "main": "src/worker.ts",
   "capabilities": [

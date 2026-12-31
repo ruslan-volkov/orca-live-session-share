@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+The plugin's page in the Orca store now has a cover image and a screenshot. The plugin works as it did in 0.2.0 and asks for the same access.
+
 ## 0.2.0
 
 If you use version 0.1.0, update. Version 0.2.0 fixes a bug that could let in a guest you did not choose, and it encrypts what you share. Stop your share first, then run:
