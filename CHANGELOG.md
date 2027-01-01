@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+The images in the Orca store and the README show a new example: you think a feature through with an agent, and your colleagues watch and suggest answers. The plugin works as it did in 0.2.1 and asks for the same access.
+
 ## 0.2.1
 
 The plugin's page in the Orca store now has a cover image and a screenshot. The plugin works as it did in 0.2.0 and asks for the same access.

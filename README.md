@@ -6,11 +6,11 @@ Guests install nothing and cannot type in your terminal. A guest can suggest a p
 
 You approve guests in Orca's right sidebar:
 
-<img src="docs/images/panel.png" width="360" alt="The Live Session Share panel. It shows the link for guests, a guest who waits with Approve and Deny buttons, two approved guests, and a Stop sharing button.">
+<img src="docs/images/panel.png" width="360" alt="The Live Session Share panel. It shows the link for guests, a guest who waits with Approve and Deny buttons, a suggested prompt with Copy and Dismiss buttons, two approved guests, and a Stop sharing button.">
 
 A guest watches in a browser:
 
-<img src="docs/images/guest-page.png" width="720" alt="The guest page. It shows the text of the shared terminal, marked Live, read-only, above a field to suggest a prompt to the host.">
+<img src="docs/images/guest-page.png" width="720" alt="The guest page. It shows the shared terminal, marked Live, read-only, where an agent asks questions about a feature idea. Below it, the guest types an answer to suggest to the host.">
 
 The screenshots use example data. [`CHANGELOG.md`](CHANGELOG.md) lists what changed in each version.
 
