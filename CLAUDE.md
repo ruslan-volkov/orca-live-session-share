@@ -22,3 +22,4 @@ This section takes the place of pstack's `## Verification`. Show that the change
 - **Then list the other checks that ran**, each with its result.
 - When there is no before, such as for a new file, say so and show the after.
 - Show only what was run. Do not describe a result that no one saw.
+- End with what was not run, and what a person still has to check.
